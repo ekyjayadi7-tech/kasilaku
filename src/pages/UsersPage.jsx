@@ -134,7 +134,7 @@ export default function UsersPage() {
               Buat Akun Baru
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Username otomatis dikonversi ke format <span className="font-semibold">@kasilaku.local</span> dan sesi Admin Anda tetap aktif.
+              Username otomatis dikonversi ke format <span className="font-semibold">@kasilaku.com</span> dan sesi Admin Anda tetap aktif.
             </p>
           </div>
         </div>
@@ -176,7 +176,7 @@ export default function UsersPage() {
             </div>
             {cleanUsernamePreview && (
               <p className="text-[11px] text-sky-600 dark:text-sky-400 mt-1 truncate">
-                {cleanUsernamePreview}@kasilaku.local
+                {cleanUsernamePreview}@kasilaku.com
               </p>
             )}
           </div>

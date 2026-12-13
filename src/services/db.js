@@ -241,7 +241,7 @@ function createDemoSeedData() {
       username: 'ikka',
       full_name: 'Ikka',
       role: 'admin',
-      email: 'ikka@kasilaku.local',
+      email: 'ikka@kasilaku.com',
       pin: 'admin123',
       created_at: nowIso,
     },
@@ -250,7 +250,7 @@ function createDemoSeedData() {
       username: 'kasir',
       full_name: 'Kasir Shift Pagi',
       role: 'kasir',
-      email: 'kasir@kasilaku.local',
+      email: 'kasir@kasilaku.com',
       pin: '0000',
       created_at: nowIso,
     },
@@ -680,7 +680,7 @@ export const db = {
     const hasIkka = local.profiles.some(
       (p) =>
         p.username?.toLowerCase() === 'ikka' ||
-        p.email?.toLowerCase() === 'ikka@kasilaku.local'
+        p.email?.toLowerCase() === 'ikka@kasilaku.com'
     );
     if (!hasIkka) {
       const ikkaAccount = {
@@ -688,7 +688,7 @@ export const db = {
         username: 'ikka',
         full_name: 'Ikka',
         role: 'admin',
-        email: 'ikka@kasilaku.local',
+        email: 'ikka@kasilaku.com',
         pin: 'admin123',
         created_at: new Date().toISOString(),
       };
@@ -716,7 +716,7 @@ export const db = {
 
   async createLocalUser({ username, fullName, password, role = 'kasir' }) {
     const cleanUsername = String(username || '').trim().toLowerCase();
-    const email = `${cleanUsername}@kasilaku.local`;
+    const email = `${cleanUsername}@kasilaku.com`;
     const local = readLocalDb();
     const exists = local.profiles.some(
       (p) =>

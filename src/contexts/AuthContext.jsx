@@ -10,7 +10,6 @@ import {
 import { db, LOCAL_SESSION_KEY } from '../services/db';
 
 const AuthContext = createContext(null);
-const IKKA_BOOTSTRAPPED_KEY = 'kasilaku_ikka_bootstrapped_v1';
 
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
@@ -75,75 +74,6 @@ export function AuthProvider({ children }) {
     return data;
   }, []);
 
-  const bootstrapIkkaAccount = useCallback(async ({ silent = false } = {}) => {
-    if (!isSupabaseConfigured || !supabaseSignUpClient) {
-      db.ensureLocalIkka();
-      return { status: 'ready', message: 'Akun lokal "ikka" (sandi: admin123) siap digunakan.' };
-    }
-
-    try {
-      const { data, error } = await supabaseSignUpClient.auth.signUp({
-        email: 'ikka@kasilaku.local',
-        password: 'admin123',
-        options: {
-          data: {
-            username: 'ikka',
-            full_name: 'Ikka',
-            role: 'admin',
-          },
-        },
-      });
-
-      if (error) {
-        const lower = String(error.message || '').toLowerCase();
-        if (
-          lower.includes('already registered') ||
-          lower.includes('already been registered')
-        ) {
-          localStorage.setItem(IKKA_BOOTSTRAPPED_KEY, '1');
-          return {
-            status: 'exists',
-            message: 'Akun utama "ikka" sudah terdaftar di Supabase. Silakan login dengan sandi admin123.',
-          };
-        }
-        if (!silent) throw new Error(formatAuthError(error));
-        return { status: 'error', message: formatAuthError(error) };
-      }
-
-      // Supabase mengembalikan identities: [] jika email sudah ada (saat Confirm Email aktif)
-      if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
-        localStorage.setItem(IKKA_BOOTSTRAPPED_KEY, '1');
-        return {
-          status: 'exists',
-          message: 'Akun utama "ikka" sudah terdaftar di Supabase. Silakan login dengan sandi admin123.',
-        };
-      }
-
-      // Jika langsung mendapat sesi pada signup client sementara, sinkronkan profil juga
-      if (data?.user && data?.session) {
-        await supabaseSignUpClient.from('profiles').upsert(
-          {
-            id: data.user.id,
-            username: 'ikka',
-            full_name: 'Ikka',
-            role: 'admin',
-            email: 'ikka@kasilaku.local',
-          },
-          { onConflict: 'id' }
-        );
-      }
-
-      localStorage.setItem(IKKA_BOOTSTRAPPED_KEY, '1');
-      return {
-        status: 'created',
-        message: 'Akun utama "ikka" (Admin) berhasil dibuat! Silakan login dengan sandi admin123.',
-      };
-    } catch (err) {
-      if (!silent) throw new Error(formatAuthError(err));
-      return { status: 'error', message: formatAuthError(err) };
-    }
-  }, []);
-
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) {
       // Mode Lokal: pastikan seed data & akun ikka tersedia, lalu pulihkan sesi lokal
@@ -173,8 +103,6 @@ export function AuthProvider({ children }) {
       setSession(currentSession);
       if (currentSession?.user) {
         await fetchCloudProfile(currentSession.user);
-      } else if (!localStorage.getItem(IKKA_BOOTSTRAPPED_KEY)) {
-        await bootstrapIkkaAccount({ silent: true });
       }
       if (mounted) setLoading(false);
     });
@@ -196,7 +124,7 @@ export function AuthProvider({ children }) {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [fetchCloudProfile, bootstrapIkkaAccount]);
+  }, [fetchCloudProfile]);
 
   const quickLoginLocal = async (role) => {
     const profiles = db.ensureLocalIkka();
@@ -244,26 +172,6 @@ export function AuthProvider({ children }) {
     });
 
     if (error) {
-      const lower = String(error.message || '').toLowerCase();
-      // Auto-inisialisasi akun owner ikka jika belum ada di Supabase Auth saat login pertama
-      if (
-        normalizedEmail === 'ikka@kasilaku.local' &&
-        password === 'admin123' &&
-        lower.includes('invalid login credentials')
-      ) {
-        const boot = await bootstrapIkkaAccount({ silent: true });
-        if (boot?.status === 'created') {
-          const retry = await supabase.auth.signInWithPassword({
-            email: normalizedEmail,
-            password,
-          });
-          if (retry.error) throw new Error(formatAuthError(retry.error));
-          if (retry.data?.user) {
-            await fetchCloudProfile(retry.data.user);
-          }
-          return retry.data;
-        }
-      }
       throw new Error(formatAuthError(error));
     }
 
@@ -299,6 +207,7 @@ export function AuthProvider({ children }) {
   const createUserByAdmin = async ({ username, fullName, password, role = 'kasir' }) => {
     const currentIsOwner =
       profile?.username?.toLowerCase() === 'ikka' ||
+      profile?.email?.toLowerCase() === 'ikka@kasilaku.com' ||
       profile?.email?.toLowerCase() === 'ikka@kasilaku.local';
     if (!currentIsOwner) {
       throw new Error('Hanya akun owner (ikka) yang dapat membuat akun baru.');
@@ -415,6 +324,7 @@ export function AuthProvider({ children }) {
   const isKasir = profile?.role === 'kasir';
   const isOwnerIkka =
     profile?.username?.toLowerCase() === 'ikka' ||
+    profile?.email?.toLowerCase() === 'ikka@kasilaku.com' ||
     profile?.email?.toLowerCase() === 'ikka@kasilaku.local';
 
   return (
@@ -431,7 +341,6 @@ export function AuthProvider({ children }) {
         quickLoginLocal,
         signIn,
         createUserByAdmin,
-        bootstrapIkkaAccount,
         signOut,
         refreshProfile,
       }}

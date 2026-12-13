@@ -38,7 +38,7 @@ export function normalizeLoginIdentifier(input) {
   const clean = String(input || '').trim().toLowerCase();
   if (!clean) return '';
   if (clean.includes('@')) return clean;
-  return `${clean}@kasilaku.local`;
+  return `${clean}@kasilaku.com`;
 }
 
 export function extractUsername(input) {
