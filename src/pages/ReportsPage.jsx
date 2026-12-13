@@ -245,7 +245,6 @@ export default function ReportsPage() {
       exportToCsv(
         `laporan-pembelian-${startDate}_sd_${endDate}.csv`,
         [
-          { key: 'purchase_number', label: 'No Nota' },
           { key: 'purchase_date', label: 'Tanggal' },
           { key: 'supplier_name', label: 'Supplier' },
           { key: 'payment_method', label: 'Metode Bayar' },
@@ -253,7 +252,6 @@ export default function ReportsPage() {
           { key: 'items_detail', label: 'Rincian Bahan' },
         ],
         purchases.map((p) => ({
-          purchase_number: p.purchase_number,
           purchase_date: p.purchase_date,
           supplier_name: p.supplier_name || '-',
           payment_method: p.payment_method,
@@ -503,29 +501,36 @@ export default function ReportsPage() {
 
             <div className="boutique-card overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-700 font-bold text-sm">
-                Daftar Nota Pembelian
+                Daftar Pembelian Bahan
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs sm:text-sm text-left">
                   <thead className="bg-[#F0F7FF]/80 dark:bg-slate-800/80 border-b border-slate-200/80 dark:border-slate-700 text-[11px] uppercase text-slate-500">
                     <tr>
-                      <th className="py-2.5 px-4">Nota</th>
                       <th className="py-2.5 px-4">Tanggal</th>
                       <th className="py-2.5 px-4">Supplier</th>
+                      <th className="py-2.5 px-4">Daftar Bahan</th>
                       <th className="py-2.5 px-4 text-right">Total</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-700/70 tabular-nums">
-                    {purchases.map((p) => (
-                      <tr key={p.id}>
-                        <td className="py-2.5 px-4 font-mono font-bold">{p.purchase_number}</td>
-                        <td className="py-2.5 px-4">{formatDateWita(p.purchase_date)}</td>
-                        <td className="py-2.5 px-4">{p.supplier_name || '-'}</td>
-                        <td className="py-2.5 px-4 text-right font-bold">
-                          {formatRp(p.total_amount)}
-                        </td>
-                      </tr>
-                    ))}
+                    {purchases.map((p) => {
+                      const itemsText = (p.purchase_items || [])
+                        .map((it) => `${it.ingredients?.name || 'Bahan'} (${formatNumber(it.qty)})`)
+                        .join(', ');
+                      return (
+                        <tr key={p.id}>
+                          <td className="py-2.5 px-4 whitespace-nowrap">{formatDateWita(p.purchase_date)}</td>
+                          <td className="py-2.5 px-4">{p.supplier_name || '-'}</td>
+                          <td className="py-2.5 px-4 text-xs text-slate-500 dark:text-slate-300 max-w-[180px] truncate">
+                            {itemsText || '-'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-bold">
+                            {formatRp(p.total_amount)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

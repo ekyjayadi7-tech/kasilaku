@@ -295,7 +295,7 @@ export default function Layout() {
         </header>
 
         {/* Main Content */}
-        <main className="flex-1 p-4 sm:p-6 pb-8 max-w-[1500px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 pb-24 max-w-[1500px] w-full mx-auto">
           <Outlet />
         </main>
       </div>

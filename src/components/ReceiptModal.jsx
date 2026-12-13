@@ -81,7 +81,7 @@ export default function ReceiptModal({ order, onClose }) {
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/55 backdrop-blur-sm">
       <div className="fixed inset-0" onClick={onClose} />
-      <div className="relative z-10 w-full max-w-md bg-white dark:bg-[#131C31] rounded-t-3xl sm:rounded-2xl shadow-2xl border border-blue-100 dark:border-[#1E3A8A] overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="relative z-10 w-full max-w-md bg-white dark:bg-[#131C31] rounded-t-3xl sm:rounded-2xl shadow-2xl border border-blue-100 dark:border-[#1E3A8A] overflow-hidden flex flex-col max-h-[82vh] sm:max-h-[92vh]">
         <div className="sm:hidden w-10 h-1 rounded-full bg-blue-200 dark:bg-blue-900 mx-auto mt-3" />
         <div className="flex items-center justify-between px-5 py-4 border-b border-blue-100/80 dark:border-[#1E3A8A] bg-gradient-to-r from-[#F8FBFF] to-white dark:from-[#0B1120]/60 dark:to-[#131C31]">
           <div className="flex items-center gap-2.5">
@@ -199,7 +199,7 @@ export default function ReceiptModal({ order, onClose }) {
           </div>
         </div>
 
-        <div className="p-4 border-t border-blue-100/80 dark:border-[#1E3A8A] bg-white dark:bg-[#131C31] space-y-3">
+        <div className="p-4 pb-24 sm:pb-4 border-t border-blue-100/80 dark:border-[#1E3A8A] bg-white dark:bg-[#131C31] space-y-3">
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
               Nomor WhatsApp Pelanggan (opsional, misal 0812xxxx)

@@ -82,12 +82,21 @@ export default function MaterialsPage() {
 
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
   const [purchaseDate, setPurchaseDate] = useState(() => getWitaDateString());
-  const [purchaseNumber, setPurchaseNumber] = useState('');
   const [supplierName, setSupplierName] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('CASH');
   const [purchaseNotes, setPurchaseNotes] = useState('');
   const [purchaseItems, setPurchaseItems] = useState([]);
   const [detailPurchase, setDetailPurchase] = useState(null);
+
+  // Sub-form cepat "+ Tambah Bahan Baru" di dalam Modal Pembelian
+  const [quickIngOpen, setQuickIngOpen] = useState(false);
+  const [quickIngRowIdx, setQuickIngRowIdx] = useState(null);
+  const [quickIngSaving, setQuickIngSaving] = useState(false);
+  const [quickIngForm, setQuickIngForm] = useState({
+    name: '',
+    unit: 'gram',
+    min_stock: '0',
+  });
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -205,18 +214,63 @@ export default function MaterialsPage() {
 
   const openNewPurchaseModal = () => {
     const today = getWitaDateString();
-    const seq = String(purchases.length + 1).padStart(3, '0');
     setPurchaseDate(today);
-    setPurchaseNumber(`BLJ-${today.replaceAll('-', '')}-${seq}`);
     setSupplierName('');
     setPaymentMethod('CASH');
     setPurchaseNotes('');
+    setQuickIngOpen(false);
+    setQuickIngRowIdx(null);
+    setQuickIngForm({ name: '', unit: 'gram', min_stock: '0' });
     setPurchaseItems(
       ingredients[0]
         ? [{ ingredient_id: ingredients[0].id, qty: '', total_cost: '' }]
         : []
     );
     setPurchaseModalOpen(true);
+  };
+
+  const openQuickIngredientForm = (rowIdx = null) => {
+    setQuickIngRowIdx(rowIdx);
+    setQuickIngForm({ name: '', unit: 'gram', min_stock: '0' });
+    setQuickIngOpen(true);
+  };
+
+  const handleSaveQuickIngredient = async () => {
+    if (!quickIngForm.name.trim()) {
+      showToast('Nama bahan wajib diisi.', 'error');
+      return;
+    }
+    setQuickIngSaving(true);
+    try {
+      const saved = await db.saveIngredient({
+        name: quickIngForm.name.trim(),
+        unit: quickIngForm.unit,
+        current_stock: 0,
+        min_stock: Math.max(0, Number(quickIngForm.min_stock) || 0),
+        cost_per_unit: 0,
+      });
+
+      const updatedIngs = await db.getIngredients();
+      setIngredients(updatedIngs);
+
+      const newId = saved?.id || updatedIngs.find((i) => i.name === quickIngForm.name.trim())?.id;
+      if (newId) {
+        setPurchaseItems((prev) => {
+          if (quickIngRowIdx !== null && prev[quickIngRowIdx]) {
+            return prev.map((r, i) => (i === quickIngRowIdx ? { ...r, ingredient_id: newId } : r));
+          }
+          return [...prev, { ingredient_id: newId, qty: '', total_cost: '' }];
+        });
+      }
+
+      setQuickIngOpen(false);
+      setQuickIngRowIdx(null);
+      showToast(`Bahan baru "${quickIngForm.name.trim()}" ditambahkan & dipilih!`);
+    } catch (err) {
+      showToast(err.message || 'Gagal menambah bahan baru.', 'error');
+    } finally {
+      setQuickIngSaving(false);
+    }
   };
 
   const addPurchaseRow = () => {
@@ -252,8 +306,8 @@ export default function MaterialsPage() {
 
     setSaving(true);
     try {
-      const created = await db.createPurchase({
-        purchase_number: purchaseNumber.trim(),
+      await db.createPurchase({
+        purchase_number: '',
         purchase_date: purchaseDate,
         supplier_name: supplierName.trim(),
         payment_method: paymentMethod,
@@ -262,12 +316,12 @@ export default function MaterialsPage() {
         user_id: profile?.id || null,
       });
       showToast(
-        `Nota Pembelian ${created.purchase_number} tersimpan! Stok & Moving Average Cost diperbarui.`
+        'Pembelian bahan tersimpan! Stok & Moving Average Cost diperbarui.'
       );
       setPurchaseModalOpen(false);
       await loadData();
     } catch (err) {
-      showToast(err.message || 'Gagal menyimpan nota pembelian.', 'error');
+      showToast(err.message || 'Gagal menyimpan pembelian.', 'error');
     } finally {
       setSaving(false);
     }
@@ -502,7 +556,7 @@ export default function MaterialsPage() {
                 <ShoppingCart className="w-7 h-7" strokeWidth={1.75} />
               </div>
               <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
-                Belum Ada Nota Pembelian
+                Belum Ada Riwayat Pembelian
               </p>
               <p className="text-xs text-slate-400 mt-1">
                 Catat belanja bahan baku multi-item untuk memperbarui stok & harga rata-rata.
@@ -511,54 +565,56 @@ export default function MaterialsPage() {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
-                <thead className="bg-[#F0F7FF]/80 dark:bg-slate-800/80 border-b border-slate-200/80 dark:border-slate-700 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <thead className="bg-[#F8FBFF] dark:bg-[#0B1120]/60 border-b border-blue-100 dark:border-[#1E3A8A] text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   <tr>
-                    <th className="py-3.5 px-5">No. Nota</th>
-                    <th className="py-3.5 px-4">Tanggal</th>
+                    <th className="py-3.5 px-5">Tanggal</th>
                     <th className="py-3.5 px-4">Supplier</th>
+                    <th className="py-3.5 px-4">Daftar Bahan</th>
                     <th className="py-3.5 px-4">Metode</th>
-                    <th className="py-3.5 px-4 text-center">Item</th>
                     <th className="py-3.5 px-4 text-right">Total Belanja</th>
                     <th className="py-3.5 px-5 text-right">Rincian</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-700/70">
-                  {purchases.map((p) => (
-                    <tr
-                      key={p.id}
-                      className="hover:bg-[#F0F7FF]/40 dark:hover:bg-slate-700/30 transition-colors"
-                    >
-                      <td className="py-3.5 px-5 font-mono font-bold text-slate-900 dark:text-white">
-                        {p.purchase_number}
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-500 dark:text-slate-300">
-                        {formatDateWita(p.purchase_date)}
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-700 dark:text-slate-200">
-                        {p.supplier_name || '-'}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-600 border border-sky-100 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800">
-                          {p.payment_method}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-center font-semibold">
-                        {(p.purchase_items || []).length} bahan
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-extrabold text-slate-900 dark:text-white tabular-nums">
-                        {formatRp(p.total_amount)}
-                      </td>
-                      <td className="py-3.5 px-5 text-right">
-                        <button
-                          onClick={() => setDetailPurchase(p)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 text-sky-600 dark:text-sky-300 border border-sky-100 dark:border-sky-800 text-xs font-semibold"
-                        >
-                          <Eye className="w-3.5 h-3.5" strokeWidth={1.75} />
-                          Detail
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {purchases.map((p) => {
+                    const itemsList = p.purchase_items || [];
+                    const summaryText = itemsList
+                      .map((it) => `${it.ingredients?.name || 'Bahan'} (${formatNumber(it.qty)} ${it.ingredients?.unit || ''})`)
+                      .join(', ');
+                    return (
+                      <tr
+                        key={p.id}
+                        className="hover:bg-[#F8FBFF] dark:hover:bg-[#0B1120]/40 transition-colors"
+                      >
+                        <td className="py-3.5 px-5 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                          {formatDateWita(p.purchase_date)}
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-700 dark:text-slate-200">
+                          {p.supplier_name || '-'}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-300 max-w-xs truncate">
+                          {summaryText || `${itemsList.length} bahan`}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-600 border border-sky-100 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800">
+                            {p.payment_method}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-extrabold text-slate-900 dark:text-white tabular-nums">
+                          {formatRp(p.total_amount)}
+                        </td>
+                        <td className="py-3.5 px-5 text-right">
+                          <button
+                            onClick={() => setDetailPurchase(p)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 text-sky-600 dark:text-sky-300 border border-sky-100 dark:border-sky-800 text-xs font-semibold"
+                          >
+                            <Eye className="w-3.5 h-3.5" strokeWidth={1.75} />
+                            Detail
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -757,7 +813,7 @@ export default function MaterialsPage() {
         maxWidth="max-w-3xl"
       >
         <form onSubmit={handleSavePurchase} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                 Tanggal
@@ -772,19 +828,7 @@ export default function MaterialsPage() {
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                Nomor Nota
-              </label>
-              <input
-                type="text"
-                required
-                value={purchaseNumber}
-                onChange={(e) => setPurchaseNumber(e.target.value)}
-                className="boutique-input font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                Supplier (Opsional)
+                Supplier / Toko (Opsional)
               </label>
               <input
                 type="text"
@@ -812,19 +856,110 @@ export default function MaterialsPage() {
           </div>
 
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
                 Daftar Bahan Dibeli
               </p>
-              <button
-                type="button"
-                onClick={addPurchaseRow}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-300 border border-sky-100 dark:border-sky-800 text-xs font-bold"
-              >
-                <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
-                Tambah Bahan
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openQuickIngredientForm(null)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-50 dark:bg-[#0B1120] text-blue-600 dark:text-sky-300 border border-blue-100 dark:border-[#1E3A8A] text-xs font-bold"
+                >
+                  <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  Bahan Baru
+                </button>
+                <button
+                  type="button"
+                  onClick={addPurchaseRow}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-300 border border-sky-100 dark:border-sky-800 text-xs font-bold"
+                >
+                  <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  Tambah Baris
+                </button>
+              </div>
             </div>
+
+            {quickIngOpen && (
+              <div className="p-4 rounded-2xl border border-blue-200 dark:border-[#1E3A8A] bg-[#F8FBFF] dark:bg-[#0B1120] space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-bold text-blue-700 dark:text-sky-300">
+                    + Tambah Bahan Baku Baru (Stok Awal 0)
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setQuickIngOpen(false)}
+                    className="text-xs font-semibold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    Tutup
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Nama Bahan
+                    </label>
+                    <input
+                      type="text"
+                      value={quickIngForm.name}
+                      onChange={(e) =>
+                        setQuickIngForm((f) => ({ ...f, name: e.target.value }))
+                      }
+                      placeholder="Contoh: Susu Oat"
+                      className="boutique-input h-10 text-xs sm:text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Satuan
+                    </label>
+                    <select
+                      value={quickIngForm.unit}
+                      onChange={(e) =>
+                        setQuickIngForm((f) => ({ ...f, unit: e.target.value }))
+                      }
+                      className="boutique-input h-10 text-xs sm:text-sm"
+                    >
+                      <option value="gram">gram</option>
+                      <option value="ml">ml</option>
+                      <option value="pcs">pcs</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Batas Min. Stok
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={quickIngForm.min_stock}
+                      onChange={(e) =>
+                        setQuickIngForm((f) => ({ ...f, min_stock: e.target.value }))
+                      }
+                      className="boutique-input h-10 text-xs sm:text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setQuickIngOpen(false)}
+                    className="boutique-btn-secondary h-9 px-3.5 text-xs rounded-full"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={quickIngSaving}
+                    onClick={handleSaveQuickIngredient}
+                    className="boutique-btn-primary h-9 px-4 text-xs rounded-full"
+                  >
+                    {quickIngSaving ? 'Menyimpan...' : 'Simpan Bahan'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
               {purchaseItems.map((row, idx) => {
@@ -849,13 +984,17 @@ export default function MaterialsPage() {
                       <div className="sm:col-span-5">
                         <select
                           value={row.ingredient_id}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            if (e.target.value === '__NEW__') {
+                              openQuickIngredientForm(idx);
+                              return;
+                            }
                             setPurchaseItems((prev) =>
                               prev.map((r, i) =>
                                 i === idx ? { ...r, ingredient_id: e.target.value } : r
                               )
-                            )
-                          }
+                            );
+                          }}
                           className="boutique-input h-10 text-xs sm:text-sm"
                         >
                           {ingredients.map((i) => (
@@ -863,6 +1002,7 @@ export default function MaterialsPage() {
                               {i.name} ({formatNumber(i.current_stock)} {i.unit})
                             </option>
                           ))}
+                          <option value="__NEW__">+ Tambah Bahan Baru...</option>
                         </select>
                       </div>
                       <div className="sm:col-span-3 flex items-center gap-1.5">
@@ -945,7 +1085,7 @@ export default function MaterialsPage() {
 
           <div className="rounded-2xl bg-[#F0F7FF] dark:bg-slate-900 border border-sky-200/80 dark:border-slate-700 px-4 py-3 flex items-center justify-between tabular-nums">
             <span className="text-sm font-bold text-slate-700 dark:text-slate-200">
-              Total Nota Belanja
+              Total Belanja
             </span>
             <span className="text-lg font-extrabold text-blue-600 dark:text-sky-300">
               {formatRp(purchaseGrandTotal)}
@@ -971,11 +1111,11 @@ export default function MaterialsPage() {
         </form>
       </Modal>
 
-      {/* Modal Detail Nota Pembelian */}
+      {/* Modal Detail Pembelian */}
       <Modal
         isOpen={Boolean(detailPurchase)}
         onClose={() => setDetailPurchase(null)}
-        title={`Nota Pembelian: ${detailPurchase?.purchase_number || ''}`}
+        title="Detail Pembelian Bahan"
         subtitle={`${formatDateWita(detailPurchase?.purchase_date)} • ${
           detailPurchase?.supplier_name || 'Tanpa supplier'
         }`}

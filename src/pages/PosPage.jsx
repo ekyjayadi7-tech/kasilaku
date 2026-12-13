@@ -420,7 +420,7 @@ export default function PosPage() {
       </div>
 
       {/* Payment & Summary */}
-      <div className="p-4 border-t border-slate-100 dark:border-slate-700/80 bg-[#F7FAFC]/80 dark:bg-slate-900/50 space-y-3">
+      <div className="p-4 pb-24 lg:pb-4 border-t border-slate-100 dark:border-slate-700/80 bg-[#F7FAFC]/80 dark:bg-slate-900/50 space-y-3">
         <div className="grid grid-cols-2 gap-2">
           <div>
             <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
@@ -734,7 +734,7 @@ export default function PosPage() {
 
       {/* Mobile Floating Pill Cart Bar */}
       <div
-        style={{ bottom: 'calc(16px + env(safe-area-inset-bottom, 0px))' }}
+        style={{ bottom: 'calc(4rem + env(safe-area-inset-bottom, 0px))' }}
         className="lg:hidden fixed left-0 right-0 z-30 px-3 pointer-events-none"
       >
         <button
@@ -766,7 +766,7 @@ export default function PosPage() {
       {mobileCartOpen && (
         <div className="lg:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-sm">
           <div className="fixed inset-0" onClick={() => setMobileCartOpen(false)} />
-          <div className="relative z-10 w-full max-w-lg h-[88vh] bg-white dark:bg-[#131C31] border-t border-blue-100 dark:border-[#1E3A8A] rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-2xl">
+          <div className="relative z-10 w-full max-w-lg h-[82vh] sm:h-[88vh] bg-white dark:bg-[#131C31] border-t border-blue-100 dark:border-[#1E3A8A] rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-2xl">
             <CartPanel />
           </div>
         </div>

@@ -954,7 +954,7 @@ export const db = {
   },
 
   async createPurchase({
-    purchase_number,
+    purchase_number = '',
     purchase_date,
     supplier_name = '',
     payment_method = 'CASH',
@@ -963,12 +963,12 @@ export const db = {
     user_id = null,
   }) {
     if (!items || items.length === 0) {
-      throw new Error('Tambahkan minimal 1 bahan baku dalam nota pembelian.');
+      throw new Error('Tambahkan minimal 1 bahan baku dalam pembelian.');
     }
 
     if (isCloudMode) {
       const { data, error } = await supabase.rpc('create_purchase', {
-        p_purchase_number: purchase_number,
+        p_purchase_number: purchase_number || '',
         p_purchase_date: purchase_date,
         p_supplier_name: supplier_name,
         p_payment_method: payment_method,
@@ -982,11 +982,7 @@ export const db = {
     const local = readLocalDb();
     const nowIso = new Date().toISOString();
     const witaDate = purchase_date || getWitaDateString();
-    const cleanNo =
-      purchase_number?.trim() ||
-      `BLJ-${witaDate.replaceAll('-', '')}-${String(
-        (local.purchases?.length || 0) + 1
-      ).padStart(3, '0')}`;
+    const cleanNo = purchase_number?.trim() || '';
 
     const ingMap = new Map(local.ingredients.map((i) => [i.id, i]));
     for (const item of items) {
@@ -1034,7 +1030,7 @@ export const db = {
         type: 'IN',
         qty,
         unit_cost: unitCost,
-        notes: `Pembelian Nota #${cleanNo}${
+        notes: `Pembelian Bahan${
           supplier_name.trim() ? ` (${supplier_name.trim()})` : ''
         }`,
         created_by: user_id,

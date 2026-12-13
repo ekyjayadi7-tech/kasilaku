@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS public.stock_movements (
 -- 1.4 Purchases & Purchase Items
 CREATE TABLE IF NOT EXISTS public.purchases (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  purchase_number text NOT NULL,
+  purchase_number text DEFAULT '',
   purchase_date date NOT NULL DEFAULT ((now() AT TIME ZONE 'Asia/Makassar')::date),
   supplier_name text DEFAULT '',
   payment_method text NOT NULL DEFAULT 'CASH' CHECK (payment_method IN ('CASH', 'TRANSFER', 'QRIS', 'TEMPO')),
@@ -64,6 +64,8 @@ CREATE TABLE IF NOT EXISTS public.purchases (
   created_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.purchases ALTER COLUMN purchase_number DROP NOT NULL;
 
 CREATE TABLE IF NOT EXISTS public.purchase_items (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -395,8 +397,8 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.create_purchase(
-  p_purchase_number text,
-  p_purchase_date date,
+  p_purchase_number text DEFAULT '',
+  p_purchase_date date DEFAULT NULL,
   p_supplier_name text DEFAULT '',
   p_payment_method text DEFAULT 'CASH',
   p_notes text DEFAULT '',
@@ -426,7 +428,7 @@ BEGIN
     RAISE EXCEPTION 'Daftar item pembelian kosong.';
   END IF;
 
-  v_clean_no := COALESCE(NULLIF(trim(p_purchase_number), ''), 'BLJ-' || to_char((now() AT TIME ZONE 'Asia/Makassar'), 'YYYYMMDD-HH24MISS'));
+  v_clean_no := COALESCE(NULLIF(trim(p_purchase_number), ''), '');
 
   INSERT INTO public.purchases (purchase_number, purchase_date, supplier_name, payment_method, total_amount, notes, created_by)
   VALUES (v_clean_no, COALESCE(p_purchase_date, (now() AT TIME ZONE 'Asia/Makassar')::date), COALESCE(trim(p_supplier_name), ''), COALESCE(NULLIF(p_payment_method, ''), 'CASH'), 0, COALESCE(trim(p_notes), ''), v_user_id)
@@ -453,7 +455,14 @@ BEGIN
     UPDATE public.ingredients SET current_stock = v_new_stock, cost_per_unit = v_new_cost, updated_at = now() WHERE id = v_ing_id;
     INSERT INTO public.purchase_items (purchase_id, ingredient_id, qty, total_cost, unit_cost) VALUES (v_purchase_id, v_ing_id, v_qty, v_total_cost, v_unit_cost);
     INSERT INTO public.stock_movements (ingredient_id, type, qty, unit_cost, notes, created_by)
-    VALUES (v_ing_id, 'IN', v_qty, v_unit_cost, 'Pembelian Nota #' || v_clean_no, v_user_id);
+    VALUES (
+      v_ing_id,
+      'IN',
+      v_qty,
+      v_unit_cost,
+      'Pembelian Bahan' || CASE WHEN NULLIF(trim(p_supplier_name), '') IS NOT NULL THEN ' (' || trim(p_supplier_name) || ')' ELSE '' END,
+      v_user_id
+    );
 
     v_grand_total := v_grand_total + v_total_cost;
   END LOOP;
