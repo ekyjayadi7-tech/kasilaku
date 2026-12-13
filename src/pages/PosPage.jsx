@@ -734,7 +734,7 @@ export default function PosPage() {
 
       {/* Mobile Floating Pill Cart Bar */}
       <div
-        style={{ bottom: 'calc(84px + env(safe-area-inset-bottom, 0px))' }}
+        style={{ bottom: 'calc(16px + env(safe-area-inset-bottom, 0px))' }}
         className="lg:hidden fixed left-0 right-0 z-30 px-3 pointer-events-none"
       >
         <button
