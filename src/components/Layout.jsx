@@ -25,7 +25,7 @@ import { useTheme } from '../contexts/ThemeContext';
 import { formatDateTimeWita } from '../utils/format';
 
 export default function Layout() {
-  const { profile, isAdmin, isCloudMode, signOut } = useAuth();
+  const { profile, isAdmin, isOwnerIkka, isCloudMode, signOut } = useAuth();
   const { isDark, toggleTheme } = useTheme();
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
   const [nowWita, setNowWita] = useState(() => formatDateTimeWita(new Date()));
@@ -72,7 +72,9 @@ export default function Layout() {
       group: 'Laporan & Toko',
       items: [
         { to: '/reports', label: 'Laporan Lengkap', icon: BarChart3 },
-        { to: '/users', label: 'Pengguna & Role', icon: Users },
+        ...(isOwnerIkka
+          ? [{ to: '/users', label: 'Kelola Pengguna', icon: Users }]
+          : []),
         { to: '/settings', label: 'Pengaturan', icon: Settings },
       ],
     },
@@ -100,7 +102,9 @@ export default function Layout() {
   const mobileMoreItems = [
     { to: '/products', label: 'Menu & Resep', icon: UtensilsCrossed },
     { to: '/reports', label: 'Laporan Lengkap', icon: BarChart3 },
-    { to: '/users', label: 'Pengguna & Role', icon: Users },
+    ...(isOwnerIkka
+      ? [{ to: '/users', label: 'Kelola Pengguna', icon: Users }]
+      : []),
     { to: '/settings', label: 'Pengaturan Data', icon: Settings },
   ];
 

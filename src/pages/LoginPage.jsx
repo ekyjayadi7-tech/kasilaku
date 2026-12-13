@@ -2,9 +2,8 @@ import { useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import {
   Coffee,
-  Mail,
+  AtSign,
   Lock,
-  User,
   Loader2,
   ArrowRight,
   ShieldCheck,
@@ -19,13 +18,11 @@ import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 
 export default function LoginPage() {
-  const { user, profile, isCloudMode, quickLoginLocal, signIn, signUp } = useAuth();
+  const { user, profile, isCloudMode, quickLoginLocal, signIn } = useAuth();
   const { isDark, toggleTheme } = useTheme();
   const { showToast } = useToast();
-  const [mode, setMode] = useState('login');
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
-  const [fullName, setFullName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -52,25 +49,8 @@ export default function LoginPage() {
     setSubmitting(true);
 
     try {
-      if (mode === 'login') {
-        await signIn(email.trim(), password);
-        showToast('Berhasil masuk ke Kasilaku!');
-      } else {
-        if (!fullName.trim()) {
-          throw new Error('Nama lengkap wajib diisi.');
-        }
-        const data = await signUp(email.trim(), password, fullName.trim());
-        if (data?.session) {
-          showToast('Akun berhasil dibuat dan langsung masuk!');
-        } else {
-          showToast(
-            'Pendaftaran berhasil! Silakan cek email verifikasi atau langsung login.',
-            'info',
-            6000
-          );
-          setMode('login');
-        }
-      }
+      await signIn(identifier.trim(), password);
+      showToast('Berhasil masuk ke Kasilaku!');
     } catch (err) {
       setErrorMsg(err.message || 'Terjadi kesalahan autentikasi.');
     } finally {
@@ -83,7 +63,7 @@ export default function LoginPage() {
       <button
         type="button"
         onClick={toggleTheme}
-        className="absolute top-4 right-4 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-slate-200/80 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 backdrop-blur-md text-xs font-semibold text-slate-600 dark:text-sky-300 shadow-sm"
+        className="absolute top-4 right-4 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-blue-100 dark:border-[#1E3A8A] bg-white/85 dark:bg-[#131C31]/85 backdrop-blur-md text-xs font-semibold text-slate-600 dark:text-sky-300 shadow-sm"
       >
         {isDark ? (
           <>
@@ -105,7 +85,7 @@ export default function LoginPage() {
               </div>
               <div>
                 <h1 className="text-xl font-extrabold tracking-tight">Kasilaku Cafe</h1>
-                <p className="text-xs text-sky-100">Boutique POS, Inventory & Keuangan</p>
+                <p className="text-xs text-sky-100">POS, Inventory, Produksi & HPP</p>
               </div>
             </div>
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 text-[11px] font-semibold">
@@ -122,8 +102,8 @@ export default function LoginPage() {
           </div>
           <p className="text-xs sm:text-sm text-sky-50 leading-relaxed">
             {isCloudMode
-              ? 'Terhubung ke Supabase Cloud. Masuk dengan akun Anda.'
-              : 'Mode Lokal aktif — berjalan langsung di browser dengan data contoh lengkap.'}
+              ? 'Terhubung ke Supabase Cloud. Masuk menggunakan username (contoh: ikka) atau email.'
+              : 'Mode Lokal aktif — berjalan langsung di browser dengan akun demo & data lengkap.'}
           </p>
         </div>
 
@@ -138,17 +118,17 @@ export default function LoginPage() {
                   type="button"
                   disabled={submitting}
                   onClick={() => handleQuickLogin('admin')}
-                  className="flex items-center gap-3 p-3.5 rounded-2xl border border-sky-100 dark:border-slate-700 bg-sky-50/70 dark:bg-slate-900/60 hover:bg-sky-100/70 text-left transition-all duration-200 active:scale-[0.98]"
+                  className="flex items-center gap-3 p-3.5 rounded-2xl border border-sky-100 dark:border-[#1E3A8A] bg-sky-50/70 dark:bg-[#0B1120]/60 hover:bg-sky-100/70 text-left transition-all duration-200 active:scale-[0.98]"
                 >
                   <div className="w-10 h-10 rounded-full bg-gradient-to-br from-sky-500 to-blue-600 text-white flex items-center justify-center shrink-0">
                     <ShieldCheck className="w-5 h-5" strokeWidth={1.75} />
                   </div>
                   <div>
                     <p className="text-sm font-extrabold text-slate-900 dark:text-white">
-                      Admin (Owner)
+                      Ikka (Admin)
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Akses penuh
+                      ikka • admin123
                     </p>
                   </div>
                 </button>
@@ -157,7 +137,7 @@ export default function LoginPage() {
                   type="button"
                   disabled={submitting}
                   onClick={() => handleQuickLogin('kasir')}
-                  className="flex items-center gap-3 p-3.5 rounded-2xl border border-rose-100 dark:border-slate-700 bg-rose-50/70 dark:bg-slate-900/60 hover:bg-rose-100/70 text-left transition-all duration-200 active:scale-[0.98]"
+                  className="flex items-center gap-3 p-3.5 rounded-2xl border border-rose-100 dark:border-[#1E3A8A] bg-rose-50/70 dark:bg-[#0B1120]/60 hover:bg-rose-100/70 text-left transition-all duration-200 active:scale-[0.98]"
                 >
                   <div className="w-10 h-10 rounded-full bg-rose-500 text-white flex items-center justify-center shrink-0">
                     <ShoppingBag className="w-5 h-5" strokeWidth={1.75} />
@@ -167,18 +147,18 @@ export default function LoginPage() {
                       Kasir Cafe
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      POS & Riwayat
+                      kasir • 0000
                     </p>
                   </div>
                 </button>
               </div>
 
               <div className="relative flex py-2 items-center">
-                <div className="flex-grow border-t border-slate-100 dark:border-slate-700" />
+                <div className="flex-grow border-t border-blue-100 dark:border-[#1E3A8A]" />
                 <span className="flex-shrink mx-3 text-[11px] font-medium text-slate-400">
                   atau masuk manual
                 </span>
-                <div className="flex-grow border-t border-slate-100 dark:border-slate-700" />
+                <div className="flex-grow border-t border-blue-100 dark:border-[#1E3A8A]" />
               </div>
             </div>
           )}
@@ -190,51 +170,39 @@ export default function LoginPage() {
               </div>
             )}
 
-            {mode === 'register' && isCloudMode && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                  Nama Lengkap
-                </label>
-                <div className="relative">
-                  <User
-                    className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
-                    strokeWidth={1.75}
-                  />
-                  <input
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Contoh: Budi Santoso"
-                    className="boutique-input pl-10"
-                  />
-                </div>
-              </div>
-            )}
-
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                Email
+                Username atau Email
               </label>
               <div className="relative">
-                <Mail
+                <AtSign
                   className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
                   strokeWidth={1.75}
                 />
                 <input
-                  type="email"
+                  type="text"
                   required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder={isCloudMode ? 'email@anda.com' : 'admin@kasilaku.local'}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="ikka atau email@anda.com"
                   className="boutique-input pl-10"
                 />
               </div>
+              {identifier.trim() && !identifier.includes('@') && (
+                <p className="text-[11px] text-sky-600 dark:text-sky-400 mt-1">
+                  Masuk sebagai:{' '}
+                  <span className="font-semibold">
+                    {identifier.trim().toLowerCase()}@kasilaku.local
+                  </span>
+                </p>
+              )}
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                {isCloudMode ? 'Password' : 'PIN (Admin: 1234, Kasir: 0000)'}
+                Password
               </label>
               <div className="relative">
                 <Lock
@@ -247,40 +215,31 @@ export default function LoginPage() {
                   minLength={4}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={isCloudMode ? 'Minimal 6 karakter' : 'PIN 4 digit'}
+                  placeholder="Masukkan password Anda"
                   className="boutique-input pl-10"
                 />
               </div>
             </div>
 
-            <button type="submit" disabled={submitting} className="boutique-btn-primary w-full rounded-full">
+            <button
+              type="submit"
+              disabled={submitting}
+              className="boutique-btn-primary w-full rounded-full"
+            >
               {submitting ? (
                 <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
               ) : (
                 <>
-                  <span>{mode === 'login' ? 'Masuk Sekarang' : 'Buat Akun'}</span>
+                  <span>Masuk Sekarang</span>
                   <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
                 </>
               )}
             </button>
-
-            {isCloudMode && (
-              <div className="pt-1 text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode(mode === 'login' ? 'register' : 'login');
-                    setErrorMsg('');
-                  }}
-                  className="text-xs sm:text-sm font-semibold text-sky-600 dark:text-sky-300 hover:underline"
-                >
-                  {mode === 'login'
-                    ? 'Belum punya akun? Daftar di sini'
-                    : 'Sudah punya akun? Masuk di sini'}
-                </button>
-              </div>
-            )}
           </form>
+
+          <p className="text-center text-xs text-slate-400 dark:text-slate-500 pt-1">
+            Akses terbatas. Hubungi Owner (Ikka) untuk pembuatan akun baru.
+          </p>
         </div>
       </div>
     </div>

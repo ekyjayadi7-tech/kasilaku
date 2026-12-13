@@ -13,6 +13,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 -- 1.1 Profiles
 CREATE TABLE IF NOT EXISTS public.profiles (
   id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  username text,
   full_name text NOT NULL DEFAULT 'Pengguna',
   role text NOT NULL DEFAULT 'kasir' CHECK (role IN ('admin', 'kasir')),
   email text DEFAULT '',
@@ -20,8 +21,13 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS username text;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS email text DEFAULT '';
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS pin text DEFAULT '';
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_profiles_username
+  ON public.profiles(username)
+  WHERE username IS NOT NULL AND username <> '';
 
 -- 1.2 Ingredients (Gudang Bahan Baku)
 CREATE TABLE IF NOT EXISTS public.ingredients (
@@ -247,15 +253,42 @@ DECLARE
   v_user_count integer;
   v_role text;
   v_full_name text;
+  v_username text;
 BEGIN
   SELECT count(*) INTO v_user_count FROM public.profiles;
-  v_role := COALESCE(NULLIF(NEW.raw_user_meta_data->>'role', ''), CASE WHEN v_user_count = 0 THEN 'admin' ELSE 'kasir' END);
-  IF v_role NOT IN ('admin', 'kasir') THEN v_role := 'kasir'; END IF;
-  v_full_name := COALESCE(NULLIF(NEW.raw_user_meta_data->>'full_name', ''), split_part(COALESCE(NEW.email, 'User'), '@', 1));
+  v_username := COALESCE(
+    NULLIF(lower(trim(NEW.raw_user_meta_data->>'username')), ''),
+    NULLIF(lower(split_part(COALESCE(NEW.email, ''), '@', 1)), '')
+  );
 
-  INSERT INTO public.profiles (id, full_name, role, email, pin)
-  VALUES (NEW.id, v_full_name, v_role, COALESCE(NEW.email, ''), COALESCE(NEW.raw_user_meta_data->>'pin', ''))
-  ON CONFLICT (id) DO NOTHING;
+  v_role := COALESCE(
+    NULLIF(NEW.raw_user_meta_data->>'role', ''),
+    CASE WHEN v_username = 'ikka' OR v_user_count = 0 THEN 'admin' ELSE 'kasir' END
+  );
+  IF v_role NOT IN ('admin', 'kasir') THEN
+    v_role := 'kasir';
+  END IF;
+
+  v_full_name := COALESCE(
+    NULLIF(NEW.raw_user_meta_data->>'full_name', ''),
+    NULLIF(initcap(v_username), ''),
+    'Pengguna'
+  );
+
+  INSERT INTO public.profiles (id, username, full_name, role, email, pin)
+  VALUES (
+    NEW.id,
+    v_username,
+    v_full_name,
+    v_role,
+    COALESCE(NEW.email, ''),
+    COALESCE(NEW.raw_user_meta_data->>'pin', '')
+  )
+  ON CONFLICT (id) DO UPDATE SET
+    username = COALESCE(NULLIF(EXCLUDED.username, ''), public.profiles.username),
+    full_name = COALESCE(NULLIF(EXCLUDED.full_name, ''), public.profiles.full_name),
+    role = COALESCE(NULLIF(EXCLUDED.role, ''), public.profiles.role),
+    email = COALESCE(NULLIF(EXCLUDED.email, ''), public.profiles.email);
 
   RETURN NEW;
 END;

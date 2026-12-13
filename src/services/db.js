@@ -238,14 +238,16 @@ function createDemoSeedData() {
   const profiles = [
     {
       id: adminId,
-      full_name: 'Owner Kasilaku',
+      username: 'ikka',
+      full_name: 'Ikka',
       role: 'admin',
-      email: 'admin@kasilaku.local',
-      pin: '1234',
+      email: 'ikka@kasilaku.local',
+      pin: 'admin123',
       created_at: nowIso,
     },
     {
       id: kasirId,
+      username: 'kasir',
       full_name: 'Kasir Shift Pagi',
       role: 'kasir',
       email: 'kasir@kasilaku.local',
@@ -673,6 +675,32 @@ export const db = {
   },
 
   // ---------- PROFILES ----------
+  ensureLocalIkka() {
+    const local = readLocalDb();
+    const hasIkka = local.profiles.some(
+      (p) =>
+        p.username?.toLowerCase() === 'ikka' ||
+        p.email?.toLowerCase() === 'ikka@kasilaku.local'
+    );
+    if (!hasIkka) {
+      const ikkaAccount = {
+        id: '11111111-1111-4111-8111-111111111111',
+        username: 'ikka',
+        full_name: 'Ikka',
+        role: 'admin',
+        email: 'ikka@kasilaku.local',
+        pin: 'admin123',
+        created_at: new Date().toISOString(),
+      };
+      local.profiles = [
+        ikkaAccount,
+        ...local.profiles.filter((p) => p.id !== ikkaAccount.id),
+      ];
+      writeLocalDb(local);
+    }
+    return local.profiles;
+  },
+
   async getProfiles() {
     if (isCloudMode) {
       const { data, error } = await supabase
@@ -684,6 +712,32 @@ export const db = {
     }
     const local = readLocalDb();
     return [...local.profiles];
+  },
+
+  async createLocalUser({ username, fullName, password, role = 'kasir' }) {
+    const cleanUsername = String(username || '').trim().toLowerCase();
+    const email = `${cleanUsername}@kasilaku.local`;
+    const local = readLocalDb();
+    const exists = local.profiles.some(
+      (p) =>
+        p.username?.toLowerCase() === cleanUsername ||
+        p.email?.toLowerCase() === email
+    );
+    if (exists) {
+      throw new Error('Username tersebut sudah terdaftar.');
+    }
+    const newProfile = {
+      id: generateUuid(),
+      username: cleanUsername,
+      full_name: String(fullName || cleanUsername).trim(),
+      role: role === 'admin' ? 'admin' : 'kasir',
+      email,
+      pin: password,
+      created_at: new Date().toISOString(),
+    };
+    local.profiles.push(newProfile);
+    writeLocalDb(local);
+    return newProfile;
   },
 
   async updateProfileRole(id, role) {

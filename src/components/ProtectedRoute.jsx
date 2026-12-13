@@ -2,8 +2,8 @@ import { Navigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { Loader2 } from 'lucide-react';
 
-export function ProtectedRoute({ children, allowedRoles }) {
-  const { user, profile, loading } = useAuth();
+export function ProtectedRoute({ children, allowedRoles, requireOwner = false }) {
+  const { user, profile, loading, isOwnerIkka } = useAuth();
 
   if (loading) {
     return (
@@ -23,6 +23,10 @@ export function ProtectedRoute({ children, allowedRoles }) {
   const role = profile?.role || 'kasir';
 
   if (allowedRoles && !allowedRoles.includes(role)) {
+    return <Navigate to={role === 'admin' ? '/dashboard' : '/pos'} replace />;
+  }
+
+  if (requireOwner && !isOwnerIkka) {
     return <Navigate to={role === 'admin' ? '/dashboard' : '/pos'} replace />;
   }
 

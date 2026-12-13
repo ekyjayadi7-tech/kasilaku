@@ -1,8 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import {
+  supabase,
+  supabaseSignUpClient,
+  isSupabaseConfigured,
+  normalizeLoginIdentifier,
+  extractUsername,
+  formatAuthError,
+} from '../lib/supabase';
 import { db, LOCAL_SESSION_KEY } from '../services/db';
 
 const AuthContext = createContext(null);
+const IKKA_BOOTSTRAPPED_KEY = 'kasilaku_ikka_bootstrapped_v1';
 
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
@@ -27,14 +35,22 @@ export function AuthProvider({ children }) {
     }
 
     if (!data) {
+      const fallbackUsername =
+        user.user_metadata?.username || extractUsername(user.email) || 'user';
       const fallbackName =
-        user.user_metadata?.full_name || user.email?.split('@')[0] || 'Pengguna';
-      const fallbackRole = user.user_metadata?.role === 'admin' ? 'admin' : 'kasir';
+        user.user_metadata?.full_name ||
+        (fallbackUsername === 'ikka' ? 'Ikka' : fallbackUsername);
+      const fallbackRole =
+        user.user_metadata?.role === 'admin' || fallbackUsername === 'ikka'
+          ? 'admin'
+          : 'kasir';
+
       const { data: inserted } = await supabase
         .from('profiles')
         .upsert(
           {
             id: user.id,
+            username: fallbackUsername,
             full_name: fallbackName,
             role: fallbackRole,
             email: user.email || '',
@@ -43,8 +59,10 @@ export function AuthProvider({ children }) {
         )
         .select()
         .maybeSingle();
+
       const resolved = inserted || {
         id: user.id,
+        username: fallbackUsername,
         full_name: fallbackName,
         role: fallbackRole,
         email: user.email || '',
@@ -57,14 +75,84 @@ export function AuthProvider({ children }) {
     return data;
   }, []);
 
+  const bootstrapIkkaAccount = useCallback(async ({ silent = false } = {}) => {
+    if (!isSupabaseConfigured || !supabaseSignUpClient) {
+      db.ensureLocalIkka();
+      return { status: 'ready', message: 'Akun lokal "ikka" (sandi: admin123) siap digunakan.' };
+    }
+
+    try {
+      const { data, error } = await supabaseSignUpClient.auth.signUp({
+        email: 'ikka@kasilaku.local',
+        password: 'admin123',
+        options: {
+          data: {
+            username: 'ikka',
+            full_name: 'Ikka',
+            role: 'admin',
+          },
+        },
+      });
+
+      if (error) {
+        const lower = String(error.message || '').toLowerCase();
+        if (
+          lower.includes('already registered') ||
+          lower.includes('already been registered')
+        ) {
+          localStorage.setItem(IKKA_BOOTSTRAPPED_KEY, '1');
+          return {
+            status: 'exists',
+            message: 'Akun utama "ikka" sudah terdaftar di Supabase. Silakan login dengan sandi admin123.',
+          };
+        }
+        if (!silent) throw new Error(formatAuthError(error));
+        return { status: 'error', message: formatAuthError(error) };
+      }
+
+      // Supabase mengembalikan identities: [] jika email sudah ada (saat Confirm Email aktif)
+      if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        localStorage.setItem(IKKA_BOOTSTRAPPED_KEY, '1');
+        return {
+          status: 'exists',
+          message: 'Akun utama "ikka" sudah terdaftar di Supabase. Silakan login dengan sandi admin123.',
+        };
+      }
+
+      // Jika langsung mendapat sesi pada signup client sementara, sinkronkan profil juga
+      if (data?.user && data?.session) {
+        await supabaseSignUpClient.from('profiles').upsert(
+          {
+            id: data.user.id,
+            username: 'ikka',
+            full_name: 'Ikka',
+            role: 'admin',
+            email: 'ikka@kasilaku.local',
+          },
+          { onConflict: 'id' }
+        );
+      }
+
+      localStorage.setItem(IKKA_BOOTSTRAPPED_KEY, '1');
+      return {
+        status: 'created',
+        message: 'Akun utama "ikka" (Admin) berhasil dibuat! Silakan login dengan sandi admin123.',
+      };
+    } catch (err) {
+      if (!silent) throw new Error(formatAuthError(err));
+      return { status: 'error', message: formatAuthError(err) };
+    }
+  }, []);
+
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) {
-      // Mode Lokal: pastikan seed data tersedia & pulihkan sesi lokal jika ada
-      const seeded = db.ensureLocalSeeded();
+      // Mode Lokal: pastikan seed data & akun ikka tersedia, lalu pulihkan sesi lokal
+      db.ensureLocalSeeded();
+      const profiles = db.ensureLocalIkka();
       try {
         const savedId = localStorage.getItem(LOCAL_SESSION_KEY);
-        if (savedId && seeded?.profiles) {
-          const found = seeded.profiles.find((p) => p.id === savedId);
+        if (savedId && profiles) {
+          const found = profiles.find((p) => p.id === savedId);
           if (found) {
             setSession({ user: { id: found.id, email: found.email } });
             setProfile(found);
@@ -85,6 +173,8 @@ export function AuthProvider({ children }) {
       setSession(currentSession);
       if (currentSession?.user) {
         await fetchCloudProfile(currentSession.user);
+      } else if (!localStorage.getItem(IKKA_BOOTSTRAPPED_KEY)) {
+        await bootstrapIkkaAccount({ silent: true });
       }
       if (mounted) setLoading(false);
     });
@@ -106,12 +196,14 @@ export function AuthProvider({ children }) {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [fetchCloudProfile]);
+  }, [fetchCloudProfile, bootstrapIkkaAccount]);
 
   const quickLoginLocal = async (role) => {
-    const profiles = await db.getProfiles();
+    const profiles = db.ensureLocalIkka();
     const target =
-      profiles.find((p) => p.role === role) || profiles[0];
+      role === 'admin'
+        ? profiles.find((p) => p.username === 'ikka') || profiles.find((p) => p.role === 'admin')
+        : profiles.find((p) => p.role === role) || profiles[0];
     if (!target) {
       throw new Error('Akun demo lokal tidak ditemukan.');
     }
@@ -121,19 +213,24 @@ export function AuthProvider({ children }) {
     return target;
   };
 
-  const signIn = async (email, password) => {
+  const signIn = async (identifier, password) => {
+    const cleanInput = String(identifier || '').trim().toLowerCase();
+    if (!cleanInput) {
+      throw new Error('Username atau email wajib diisi.');
+    }
+    const normalizedEmail = normalizeLoginIdentifier(cleanInput);
+    const cleanUsername = extractUsername(cleanInput);
+
     if (!isSupabaseConfigured || !supabase) {
-      // Login lokal via email/PIN
-      const profiles = await db.getProfiles();
+      const profiles = db.ensureLocalIkka();
       const target = profiles.find(
         (p) =>
-          p.email?.toLowerCase() === email.toLowerCase() &&
-          (!p.pin || p.pin === password || password === '123456')
+          (p.username?.toLowerCase() === cleanUsername ||
+            p.email?.toLowerCase() === normalizedEmail) &&
+          (!p.pin || p.pin === password || (p.role === 'kasir' && password === '123456'))
       );
       if (!target) {
-        throw new Error(
-          'Email atau PIN lokal tidak cocok. Gunakan tombol Login Cepat di atas.'
-        );
+        throw new Error('Username/email atau sandi tidak cocok.');
       }
       localStorage.setItem(LOCAL_SESSION_KEY, target.id);
       setSession({ user: { id: target.id, email: target.email } });
@@ -141,30 +238,153 @@ export function AuthProvider({ children }) {
       return { user: { id: target.id, email: target.email } };
     }
 
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw error;
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: normalizedEmail,
+      password,
+    });
+
+    if (error) {
+      const lower = String(error.message || '').toLowerCase();
+      // Auto-inisialisasi akun owner ikka jika belum ada di Supabase Auth saat login pertama
+      if (
+        normalizedEmail === 'ikka@kasilaku.local' &&
+        password === 'admin123' &&
+        lower.includes('invalid login credentials')
+      ) {
+        const boot = await bootstrapIkkaAccount({ silent: true });
+        if (boot?.status === 'created') {
+          const retry = await supabase.auth.signInWithPassword({
+            email: normalizedEmail,
+            password,
+          });
+          if (retry.error) throw new Error(formatAuthError(retry.error));
+          if (retry.data?.user) {
+            await fetchCloudProfile(retry.data.user);
+          }
+          return retry.data;
+        }
+      }
+      throw new Error(formatAuthError(error));
+    }
+
     if (data?.user) {
       await fetchCloudProfile(data.user);
     }
     return data;
   };
 
-  const signUp = async (email, password, fullName, role = 'kasir') => {
+  const signUp = async (identifier, password, fullName, role = 'kasir') => {
     if (!isSupabaseConfigured || !supabase) {
-      throw new Error('Pendaftaran email baru hanya untuk mode Cloud Supabase.');
+      throw new Error('Pendaftaran mandiri di halaman login hanya untuk mode Cloud Supabase.');
     }
+    const email = normalizeLoginIdentifier(identifier);
+    const username = extractUsername(identifier);
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
       options: {
         data: {
+          username,
           full_name: fullName,
           role,
         },
       },
     });
-    if (error) throw error;
+    if (error) throw new Error(formatAuthError(error));
     return data;
+  };
+
+  // Pembuatan akun baru oleh Owner (ikka) menggunakan supabaseSignUpClient terpisah
+  // agar sesi login ikka tidak tertimpa atau ter-logout.
+  const createUserByAdmin = async ({ username, fullName, password, role = 'kasir' }) => {
+    const currentIsOwner =
+      profile?.username?.toLowerCase() === 'ikka' ||
+      profile?.email?.toLowerCase() === 'ikka@kasilaku.local';
+    if (!currentIsOwner) {
+      throw new Error('Hanya akun owner (ikka) yang dapat membuat akun baru.');
+    }
+    const cleanUsername = String(username || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^@+/, '');
+
+    if (!cleanUsername || !/^[a-z0-9._-]+$/.test(cleanUsername)) {
+      throw new Error(
+        'Username hanya boleh berisi huruf kecil, angka, titik (.), garis bawah (_), atau tanda hubung (-) tanpa spasi.'
+      );
+    }
+    if (!String(fullName || '').trim()) {
+      throw new Error('Nama lengkap wajib diisi.');
+    }
+    if (!password || password.length < 6) {
+      throw new Error('Password minimal harus 6 karakter.');
+    }
+
+    const targetRole = role === 'admin' ? 'admin' : 'kasir';
+
+    if (!isSupabaseConfigured || !supabase || !supabaseSignUpClient) {
+      return db.createLocalUser({
+        username: cleanUsername,
+        fullName: fullName.trim(),
+        password,
+        role: targetRole,
+      });
+    }
+
+    const email = normalizeLoginIdentifier(cleanUsername);
+    const { data, error } = await supabaseSignUpClient.auth.signUp({
+      email,
+      password,
+      options: {
+        data: {
+          username: cleanUsername,
+          full_name: fullName.trim(),
+          role: targetRole,
+        },
+      },
+    });
+
+    if (error) {
+      throw new Error(formatAuthError(error));
+    }
+
+    if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      throw new Error('Username tersebut sudah terdaftar. Silakan gunakan username lain.');
+    }
+
+    if (!data?.user?.id) {
+      throw new Error('Gagal membuat akun di Supabase Auth.');
+    }
+
+    // Sinkronkan baris ke public.profiles memakai sesi Admin yang sedang aktif (upsert)
+    const { data: syncedProfile, error: profileErr } = await supabase
+      .from('profiles')
+      .upsert(
+        {
+          id: data.user.id,
+          username: cleanUsername,
+          full_name: fullName.trim(),
+          role: targetRole,
+          email,
+        },
+        { onConflict: 'id' }
+      )
+      .select()
+      .maybeSingle();
+
+    if (profileErr) {
+      throw new Error(`Akun dibuat, namun gagal sinkron profil: ${profileErr.message}`);
+    }
+
+    return (
+      syncedProfile || {
+        id: data.user.id,
+        username: cleanUsername,
+        full_name: fullName.trim(),
+        role: targetRole,
+        email,
+      }
+    );
   };
 
   const signOut = async () => {
@@ -193,6 +413,9 @@ export function AuthProvider({ children }) {
 
   const isAdmin = profile?.role === 'admin';
   const isKasir = profile?.role === 'kasir';
+  const isOwnerIkka =
+    profile?.username?.toLowerCase() === 'ikka' ||
+    profile?.email?.toLowerCase() === 'ikka@kasilaku.local';
 
   return (
     <AuthContext.Provider
@@ -203,10 +426,12 @@ export function AuthProvider({ children }) {
         loading,
         isAdmin,
         isKasir,
+        isOwnerIkka,
         isCloudMode: isSupabaseConfigured,
         quickLoginLocal,
         signIn,
-        signUp,
+        createUserByAdmin,
+        bootstrapIkkaAccount,
         signOut,
         refreshProfile,
       }}
