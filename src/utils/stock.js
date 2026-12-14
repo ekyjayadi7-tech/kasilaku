@@ -1,6 +1,6 @@
 /**
  * Menghitung estimasi stok/porsi tersedia untuk struktur 3 tingkat (BASE -> VARIANT -> BUNDLE):
- * - BUNDLE: min(floor(avail(variant) / qty)) dari product_bundles
+ * - BUNDLE: mendukung gabungan produk (VARIANT/nested BUNDLE) & bahan kemasan (product_recipes)
  * - BASE atau VARIANT bertipe BATCH: menggunakan products.current_stock
  * - VARIANT bertipe DIRECT: menghitung porsi maksimal dari Adonan Utama (BASE) & bahan tambahan
  */
@@ -10,13 +10,18 @@ export function getProductAvailableQty(
   ingredientsMap = new Map(),
   productsMap = new Map(),
   bundles = [],
-  depth = 0
+  depth = 0,
+  visited = new Set()
 ) {
-  if (!product || depth > 5) return 0;
+  if (!product || depth > 5 || visited.has(product.id)) return 0;
 
   if (product.item_type === 'BUNDLE') {
+    const nextVisited = new Set(visited);
+    nextVisited.add(product.id);
+
     const childBundles = bundles.filter((b) => b.bundle_product_id === product.id);
-    if (childBundles.length === 0) return 0;
+    const packRecipes = recipes.filter((r) => r.product_id === product.id && r.ingredient_id);
+    if (childBundles.length === 0 && packRecipes.length === 0) return 0;
 
     let minBundles = Infinity;
     for (const b of childBundles) {
@@ -29,11 +34,21 @@ export function getProductAvailableQty(
         ingredientsMap,
         productsMap,
         bundles,
-        depth + 1
+        depth + 1,
+        nextVisited
       );
       const possible = Math.floor(childAvail / req);
       if (possible < minBundles) minBundles = possible;
     }
+
+    for (const r of packRecipes) {
+      const req = Number(r.qty_required) || 0;
+      if (req <= 0) continue;
+      const ing = ingredientsMap.get(r.ingredient_id);
+      const possible = Math.floor((Number(ing?.current_stock) || 0) / req);
+      if (possible < minBundles) minBundles = possible;
+    }
+
     return minBundles === Infinity ? 0 : Math.max(0, minBundles);
   }
 

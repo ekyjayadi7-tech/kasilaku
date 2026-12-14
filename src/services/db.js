@@ -602,22 +602,31 @@ function recalcAllLocalHpp(data) {
     }
   }
 
-  // Pass 3: Hitung BUNDLE dari daftar VARIANT di product_bundles
-  for (const prod of data.products) {
-    if (prod.item_type === 'BUNDLE') {
-      const children = (data.product_bundles || []).filter(
-        (b) => b.bundle_product_id === prod.id
-      );
-      const est = children.reduce((sum, b) => {
-        const ch = prodMap.get(b.child_product_id);
-        const chHpp =
-          Number(ch?.actual_hpp) > 0
-            ? Number(ch.actual_hpp)
-            : Number(ch?.estimated_hpp) || 0;
-        return sum + Number(b.qty || 1) * chHpp;
-      }, 0);
-      prod.estimated_hpp = Math.round(est * 100) / 100;
-      prod.updated_at = nowIso;
+  // Pass 3: Hitung BUNDLE (multi-pass untuk nested bundle + bahan kemasan)
+  for (let pass = 0; pass < 3; pass++) {
+    for (const prod of data.products) {
+      if (prod.item_type === 'BUNDLE') {
+        const children = (data.product_bundles || []).filter(
+          (b) => b.bundle_product_id === prod.id
+        );
+        const childHppSum = children.reduce((sum, b) => {
+          const ch = prodMap.get(b.child_product_id);
+          const chHpp =
+            Number(ch?.actual_hpp) > 0
+              ? Number(ch.actual_hpp)
+              : Number(ch?.estimated_hpp) || 0;
+          return sum + Number(b.qty || 1) * chHpp;
+        }, 0);
+        const packRecs = (data.product_recipes || []).filter(
+          (r) => r.product_id === prod.id && r.ingredient_id
+        );
+        const packHppSum = packRecs.reduce((sum, r) => {
+          const ing = ingMap.get(r.ingredient_id);
+          return sum + Number(r.qty_required || 0) * Number(ing?.cost_per_unit || 0);
+        }, 0);
+        prod.estimated_hpp = Math.round((childHppSum + packHppSum) * 100) / 100;
+        prod.updated_at = nowIso;
+      }
     }
   }
 }
@@ -968,7 +977,7 @@ export const db = {
 
     if (isCloudMode) {
       const { data, error } = await supabase.rpc('create_purchase', {
-        p_purchase_number: purchase_number || '',
+        p_purchase_number: purchase_number || null,
         p_purchase_date: purchase_date,
         p_supplier_name: supplier_name,
         p_payment_method: payment_method,
@@ -1022,6 +1031,7 @@ export const db = {
         qty,
         total_cost: totalCost,
         unit_cost: unitCost,
+        conversion_note: item.conversion_note || '',
       });
 
       local.stock_movements.unshift({
@@ -1031,8 +1041,8 @@ export const db = {
         qty,
         unit_cost: unitCost,
         notes: `Pembelian Bahan${
-          supplier_name.trim() ? ` (${supplier_name.trim()})` : ''
-        }`,
+          item.conversion_note ? ` [${item.conversion_note}]` : ''
+        }${supplier_name.trim() ? ` (${supplier_name.trim()})` : ''}`,
         created_by: user_id,
         created_at: nowIso,
       });
@@ -1040,12 +1050,20 @@ export const db = {
       grandTotal += totalCost;
     }
 
+    const purchaseUnitLabel = items
+      .map((it) => it.conversion_note)
+      .filter(Boolean)
+      .join(', ');
+    const purchaseTotalQty = items.reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
+
     const newPurchase = {
       id: purchaseId,
       purchase_number: cleanNo,
       purchase_date: witaDate,
       supplier_name: supplier_name.trim(),
       payment_method,
+      purchase_qty: purchaseTotalQty,
+      purchase_unit_label: purchaseUnitLabel,
       total_amount: grandTotal,
       notes: notes.trim(),
       created_by: user_id,
@@ -1560,24 +1578,54 @@ export const db = {
     const ingStockDeduct = new Map();
     const ingDeductLog = [];
 
-    const planProductDeduction = (prodId, qty) => {
+    const planProductDeduction = (prodId, qty, visited = new Set()) => {
+      if (visited.has(prodId)) {
+        throw new Error('Terdeteksi referensi paket melingkar (circular bundle).');
+      }
       const prod = prodMap.get(prodId);
       if (!prod) throw new Error('Produk tidak ditemukan.');
 
       if (prod.item_type === 'BUNDLE') {
+        const nextVisited = new Set(visited);
+        nextVisited.add(prod.id);
+
         const children = (local.product_bundles || []).filter(
           (b) => b.bundle_product_id === prod.id
         );
-        if (children.length === 0) {
-          throw new Error(`Paket "${prod.name}" belum memiliki menu varian.`);
+        const packRecs = local.product_recipes.filter(
+          (r) => r.product_id === prod.id && r.ingredient_id
+        );
+        if (children.length === 0 && packRecs.length === 0) {
+          throw new Error(`Paket "${prod.name}" belum memiliki komposisi.`);
         }
         let bundleHpp = 0;
         for (const ch of children) {
           const chHpp = planProductDeduction(
             ch.child_product_id,
-            Number(ch.qty) * qty
+            Number(ch.qty) * qty,
+            nextVisited
           );
           bundleHpp += Number(ch.qty) * chHpp;
+        }
+        for (const r of packRecs) {
+          const needed = Number(r.qty_required) * qty;
+          const ing = ingMap.get(r.ingredient_id);
+          const plannedIng = (ingStockDeduct.get(r.ingredient_id) || 0) + needed;
+          if (!ing || Number(ing.current_stock) < plannedIng) {
+            throw new Error(
+              `Stok kemasan "${ing?.name || 'Bahan'}" untuk "${prod.name}" tidak mencukupi (tersedia: ${
+                ing?.current_stock || 0
+              } ${ing?.unit || ''}, dibutuhkan: ${plannedIng} ${ing?.unit || ''}).`
+            );
+          }
+          ingStockDeduct.set(r.ingredient_id, plannedIng);
+          ingDeductLog.push({
+            ingredient_id: r.ingredient_id,
+            qty: needed,
+            unit_cost: Number(ing.cost_per_unit) || 0,
+            notes: `POS ${invoiceNumber} - ${qty}x ${prod.name}`,
+          });
+          bundleHpp += Number(r.qty_required) * Number(ing.cost_per_unit || 0);
         }
         return Math.round(bundleHpp * 100) / 100;
       }
@@ -1654,8 +1702,10 @@ export const db = {
         order_id: orderId,
         product_id: prod.id,
         product_name: prod.name,
+        category: prod.category || 'Lainnya',
         qty,
         unit_price: Number(prod.selling_price),
+        cost_price: hppAtSale,
         hpp_at_sale: hppAtSale,
         subtotal: itemSubtotal,
         notes: (item.notes || '').trim(),

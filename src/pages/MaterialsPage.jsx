@@ -26,7 +26,8 @@ import {
 } from '../utils/format';
 import Modal from '../components/Modal';
 
-const UNITS = ['gram', 'ml', 'pcs', 'kg', 'liter', 'buah', 'sachet'];
+const UNITS = ['gram', 'ml', 'pcs', 'butir', 'lembar', 'kg', 'liter', 'buah', 'sachet'];
+const PURCHASE_UNIT_PRESETS = ['Bungkus', 'Botol', 'Dus', 'Sak', 'Karung', 'Krat', 'Renteng', 'Pack'];
 
 const MOVEMENT_BADGE = {
   IN: {
@@ -70,6 +71,8 @@ export default function MaterialsPage() {
   const [ingForm, setIngForm] = useState({
     name: '',
     unit: 'gram',
+    purchase_unit: '',
+    purchase_conversion: '1',
     current_stock: '0',
     min_stock: '100',
     cost_per_unit: '0',
@@ -130,6 +133,8 @@ export default function MaterialsPage() {
     setIngForm({
       name: '',
       unit: 'gram',
+      purchase_unit: '',
+      purchase_conversion: '1',
       current_stock: '0',
       min_stock: '100',
       cost_per_unit: '0',
@@ -139,9 +144,12 @@ export default function MaterialsPage() {
 
   const openEditIng = (ing) => {
     setEditingIng(ing);
+    const conv = ing.conversion_factor || ing.purchase_conversion || 1;
     setIngForm({
       name: ing.name,
       unit: ing.unit,
+      purchase_unit: ing.purchase_unit || '',
+      purchase_conversion: String(conv),
       current_stock: String(ing.current_stock),
       min_stock: String(ing.min_stock),
       cost_per_unit: String(ing.cost_per_unit),
@@ -154,9 +162,16 @@ export default function MaterialsPage() {
     if (!ingForm.name.trim()) return;
     setSaving(true);
     try {
+      const cleanPurchaseUnit = ingForm.purchase_unit.trim();
+      const convVal = cleanPurchaseUnit
+        ? Math.max(1, Number(ingForm.purchase_conversion) || 1)
+        : 1;
       const payload = {
         name: ingForm.name.trim(),
         unit: ingForm.unit.trim() || 'gram',
+        purchase_unit: cleanPurchaseUnit,
+        purchase_conversion: convVal,
+        conversion_factor: convVal,
         min_stock: Math.max(0, Number(ingForm.min_stock) || 0),
         cost_per_unit: Math.max(0, Number(ingForm.cost_per_unit) || 0),
         updated_at: new Date().toISOString(),
@@ -221,9 +236,12 @@ export default function MaterialsPage() {
     setQuickIngOpen(false);
     setQuickIngRowIdx(null);
     setQuickIngForm({ name: '', unit: 'gram', min_stock: '0' });
+    const firstIng = ingredients[0];
+    const firstConv = Number(firstIng?.conversion_factor || firstIng?.purchase_conversion || 1);
+    const hasPack = Boolean(firstIng?.purchase_unit && firstConv > 1);
     setPurchaseItems(
-      ingredients[0]
-        ? [{ ingredient_id: ingredients[0].id, qty: '', total_cost: '' }]
+      firstIng
+        ? [{ ingredient_id: firstIng.id, buy_unit_mode: hasPack ? 'PACK' : 'SMALL', qty: '', total_cost: '' }]
         : []
     );
     setPurchaseModalOpen(true);
@@ -278,9 +296,17 @@ export default function MaterialsPage() {
     const unused = ingredients.find(
       (ing) => !purchaseItems.some((it) => it.ingredient_id === ing.id)
     );
+    const chosen = unused || ingredients[0];
+    const chosenConv = Number(chosen?.conversion_factor || chosen?.purchase_conversion || 1);
+    const hasPack = Boolean(chosen?.purchase_unit && chosenConv > 1);
     setPurchaseItems((prev) => [
       ...prev,
-      { ingredient_id: (unused || ingredients[0]).id, qty: '', total_cost: '' },
+      {
+        ingredient_id: chosen.id,
+        buy_unit_mode: hasPack ? 'PACK' : 'SMALL',
+        qty: '',
+        total_cost: '',
+      },
     ]);
   };
 
@@ -293,11 +319,24 @@ export default function MaterialsPage() {
     e.preventDefault();
     const cleaned = purchaseItems
       .filter((it) => it.ingredient_id && Number(it.qty) > 0)
-      .map((it) => ({
-        ingredient_id: it.ingredient_id,
-        qty: Number(it.qty),
-        total_cost: Math.max(0, Number(it.total_cost) || 0),
-      }));
+      .map((it) => {
+        const ing = ingredientsMap.get(it.ingredient_id);
+        const inputQty = Number(it.qty);
+        const convFactor = Number(ing?.conversion_factor || ing?.purchase_conversion || 1);
+        const hasPack = Boolean(ing?.purchase_unit && convFactor > 1);
+        const usePack = hasPack && it.buy_unit_mode === 'PACK';
+        const factor = usePack ? convFactor : 1;
+        const convertedQty = Math.round(inputQty * factor * 10000) / 10000;
+        const conversionNote = usePack
+          ? `${formatNumber(inputQty)} ${ing.purchase_unit} (${formatNumber(convertedQty)} ${ing.unit})`
+          : '';
+        return {
+          ingredient_id: it.ingredient_id,
+          qty: convertedQty,
+          total_cost: Math.max(0, Number(it.total_cost) || 0),
+          conversion_note: conversionNote,
+        };
+      });
 
     if (cleaned.length === 0) {
       showToast('Masukkan minimal 1 bahan baku dengan jumlah > 0.', 'error');
@@ -710,6 +749,64 @@ export default function MaterialsPage() {
               />
             </div>
           </div>
+
+          {/* Pengaturan Satuan Beli / Kemasan (Konversi Otomatis) */}
+          <div className="p-3.5 rounded-2xl border border-blue-100 dark:border-[#1E3A8A] bg-[#F8FBFF] dark:bg-[#0B1120] space-y-2.5">
+            <div>
+              <p className="text-xs font-bold text-blue-700 dark:text-sky-300">
+                Pengaturan Satuan Beli / Kemasan (Opsional)
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Konversi otomatis saat belanja ke satuan kecil ({ingForm.unit}).
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Nama Satuan Beli
+                </label>
+                <input
+                  type="text"
+                  list="purchase-unit-presets"
+                  value={ingForm.purchase_unit}
+                  onChange={(e) =>
+                    setIngForm({ ...ingForm, purchase_unit: e.target.value })
+                  }
+                  placeholder="Contoh: Bungkus, Botol, Dus, Sak"
+                  className="boutique-input h-10 text-xs sm:text-sm"
+                />
+                <datalist id="purchase-unit-presets">
+                  {PURCHASE_UNIT_PRESETS.map((pu) => (
+                    <option key={pu} value={pu} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Isi per 1 Satuan Beli ({ingForm.unit})
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="1"
+                  disabled={!ingForm.purchase_unit.trim()}
+                  value={ingForm.purchase_conversion}
+                  onChange={(e) =>
+                    setIngForm({ ...ingForm, purchase_conversion: e.target.value })
+                  }
+                  placeholder="Contoh: 1000"
+                  className="boutique-input h-10 text-xs sm:text-sm tabular-nums disabled:opacity-50"
+                />
+              </div>
+            </div>
+            {ingForm.purchase_unit.trim() && Number(ingForm.purchase_conversion) > 0 && (
+              <p className="text-xs font-semibold text-sky-600 dark:text-sky-400 tabular-nums">
+                Preview: 1 {ingForm.purchase_unit.trim()} ={' '}
+                {formatNumber(ingForm.purchase_conversion)} {ingForm.unit}
+              </p>
+            )}
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -964,24 +1061,30 @@ export default function MaterialsPage() {
             <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
               {purchaseItems.map((row, idx) => {
                 const ing = ingredientsMap.get(row.ingredient_id);
-                const qtyNum = Number(row.qty) || 0;
+                const convFactor = Number(ing?.conversion_factor || ing?.purchase_conversion || 1);
+                const hasPack = Boolean(ing?.purchase_unit && convFactor > 1);
+                const usePack = hasPack && row.buy_unit_mode === 'PACK';
+                const factor = usePack ? convFactor : 1;
+                const inputQty = Number(row.qty) || 0;
+                const convertedQty = inputQty * factor;
                 const costNum = Number(row.total_cost) || 0;
                 const oldStock = Number(ing?.current_stock) || 0;
                 const oldCost = Number(ing?.cost_per_unit) || 0;
+                const unitCostNew = convertedQty > 0 ? costNum / convertedQty : 0;
                 const newAvg =
-                  qtyNum > 0
+                  convertedQty > 0
                     ? oldStock > 0
-                      ? (oldStock * oldCost + costNum) / (oldStock + qtyNum)
-                      : costNum / qtyNum
+                      ? (oldStock * oldCost + costNum) / (oldStock + convertedQty)
+                      : costNum / convertedQty
                     : oldCost;
 
                 return (
                   <div
                     key={idx}
-                    className="p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-700 bg-[#F7FAFC] dark:bg-slate-900/50 space-y-2"
+                    className="p-3.5 rounded-2xl border border-blue-100 dark:border-[#1E3A8A] bg-[#F8FBFF] dark:bg-[#0B1120] space-y-2"
                   >
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-                      <div className="sm:col-span-5">
+                      <div className="sm:col-span-4">
                         <select
                           value={row.ingredient_id}
                           onChange={(e) => {
@@ -989,9 +1092,20 @@ export default function MaterialsPage() {
                               openQuickIngredientForm(idx);
                               return;
                             }
+                            const nextIng = ingredientsMap.get(e.target.value);
+                            const nextConv = Number(nextIng?.conversion_factor || nextIng?.purchase_conversion || 1);
+                            const nextHasPack = Boolean(
+                              nextIng?.purchase_unit && nextConv > 1
+                            );
                             setPurchaseItems((prev) =>
                               prev.map((r, i) =>
-                                i === idx ? { ...r, ingredient_id: e.target.value } : r
+                                i === idx
+                                  ? {
+                                      ...r,
+                                      ingredient_id: e.target.value,
+                                      buy_unit_mode: nextHasPack ? 'PACK' : 'SMALL',
+                                    }
+                                  : r
                               )
                             );
                           }}
@@ -1005,7 +1119,7 @@ export default function MaterialsPage() {
                           <option value="__NEW__">+ Tambah Bahan Baru...</option>
                         </select>
                       </div>
-                      <div className="sm:col-span-3 flex items-center gap-1.5">
+                      <div className="sm:col-span-4 flex items-center gap-1.5">
                         <input
                           type="number"
                           step="any"
@@ -1020,11 +1134,28 @@ export default function MaterialsPage() {
                             )
                           }
                           placeholder="Qty beli"
-                          className="boutique-input h-10 text-xs sm:text-sm tabular-nums"
+                          className="boutique-input h-10 text-xs sm:text-sm tabular-nums min-w-[72px]"
                         />
-                        <span className="text-xs font-semibold text-slate-400 w-10">
-                          {ing?.unit}
-                        </span>
+                        {hasPack ? (
+                          <select
+                            value={row.buy_unit_mode || 'PACK'}
+                            onChange={(e) =>
+                              setPurchaseItems((prev) =>
+                                prev.map((r, i) =>
+                                  i === idx ? { ...r, buy_unit_mode: e.target.value } : r
+                                )
+                              )
+                            }
+                            className="boutique-input h-10 text-xs font-semibold w-auto max-w-[115px] px-2"
+                          >
+                            <option value="PACK">{ing.purchase_unit}</option>
+                            <option value="SMALL">{ing.unit}</option>
+                          </select>
+                        ) : (
+                          <span className="text-xs font-semibold text-slate-400 w-12 shrink-0">
+                            {ing?.unit}
+                          </span>
+                        )}
                       </div>
                       <div className="sm:col-span-3">
                         <input
@@ -1056,13 +1187,31 @@ export default function MaterialsPage() {
                         </button>
                       </div>
                     </div>
-                    {qtyNum > 0 && (
-                      <p className="text-[11px] text-sky-600 dark:text-sky-300 font-medium tabular-nums">
-                        Moving Avg Cost: {formatRp(oldCost, true)} →{' '}
-                        <strong>
-                          {formatRp(newAvg, true)} / {ing?.unit}
-                        </strong>
-                      </p>
+                    {convertedQty > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-sky-600 dark:text-sky-300 font-medium tabular-nums">
+                        <span>
+                          {usePack ? (
+                            <>
+                              Konversi: {formatNumber(inputQty)} {ing.purchase_unit} ={' '}
+                              <strong>
+                                +{formatNumber(convertedQty)} {ing.unit}
+                              </strong>{' '}
+                              ({formatRp(unitCostNew, true)}/{ing.unit})
+                            </>
+                          ) : (
+                            <>
+                              Masuk stok: +{formatNumber(convertedQty)} {ing?.unit} (
+                              {formatRp(unitCostNew, true)}/{ing?.unit})
+                            </>
+                          )}
+                        </span>
+                        <span>
+                          Avg: {formatRp(oldCost, true)} →{' '}
+                          <strong>
+                            {formatRp(newAvg, true)}/{ing?.unit}
+                          </strong>
+                        </span>
+                      </div>
                     )}
                   </div>
                 );
@@ -1136,7 +1285,12 @@ export default function MaterialsPage() {
                   {(detailPurchase.purchase_items || []).map((it) => (
                     <tr key={it.id}>
                       <td className="py-2.5 px-3 font-semibold">
-                        {it.ingredients?.name || '-'}
+                        <p>{it.ingredients?.name || '-'}</p>
+                        {it.conversion_note && (
+                          <p className="text-[10px] font-medium text-sky-600 dark:text-sky-400">
+                            Konversi: {it.conversion_note}
+                          </p>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-right">
                         {formatNumber(it.qty)} {it.ingredients?.unit || ''}

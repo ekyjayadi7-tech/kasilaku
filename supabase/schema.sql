@@ -34,11 +34,18 @@ CREATE TABLE IF NOT EXISTS public.ingredients (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL,
   unit text NOT NULL DEFAULT 'gram',
+  purchase_unit text DEFAULT '',
+  purchase_conversion numeric(14, 4) NOT NULL DEFAULT 1 CHECK (purchase_conversion > 0),
+  conversion_factor numeric(14, 4) NOT NULL DEFAULT 1 CHECK (conversion_factor > 0),
   current_stock numeric(14, 4) NOT NULL DEFAULT 0 CHECK (current_stock >= 0),
   min_stock numeric(14, 4) NOT NULL DEFAULT 0 CHECK (min_stock >= 0),
   cost_per_unit numeric(14, 4) NOT NULL DEFAULT 0 CHECK (cost_per_unit >= 0),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.ingredients ADD COLUMN IF NOT EXISTS purchase_unit text DEFAULT '';
+ALTER TABLE public.ingredients ADD COLUMN IF NOT EXISTS purchase_conversion numeric(14, 4) NOT NULL DEFAULT 1;
+ALTER TABLE public.ingredients ADD COLUMN IF NOT EXISTS conversion_factor numeric(14, 4) NOT NULL DEFAULT 1;
 
 -- 1.3 Stock Movements
 CREATE TABLE IF NOT EXISTS public.stock_movements (
@@ -59,6 +66,8 @@ CREATE TABLE IF NOT EXISTS public.purchases (
   purchase_date date NOT NULL DEFAULT ((now() AT TIME ZONE 'Asia/Makassar')::date),
   supplier_name text DEFAULT '',
   payment_method text NOT NULL DEFAULT 'CASH' CHECK (payment_method IN ('CASH', 'TRANSFER', 'QRIS', 'TEMPO')),
+  purchase_qty numeric(14, 4) DEFAULT 0,
+  purchase_unit_label text DEFAULT '',
   total_amount numeric(14, 2) NOT NULL DEFAULT 0 CHECK (total_amount >= 0),
   notes text DEFAULT '',
   created_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
@@ -66,6 +75,8 @@ CREATE TABLE IF NOT EXISTS public.purchases (
 );
 
 ALTER TABLE public.purchases ALTER COLUMN purchase_number DROP NOT NULL;
+ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS purchase_qty numeric(14, 4) DEFAULT 0;
+ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS purchase_unit_label text DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS public.purchase_items (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -73,14 +84,17 @@ CREATE TABLE IF NOT EXISTS public.purchase_items (
   ingredient_id uuid NOT NULL REFERENCES public.ingredients(id) ON DELETE RESTRICT,
   qty numeric(14, 4) NOT NULL CHECK (qty > 0),
   total_cost numeric(14, 2) NOT NULL DEFAULT 0 CHECK (total_cost >= 0),
-  unit_cost numeric(14, 4) NOT NULL DEFAULT 0 CHECK (unit_cost >= 0)
+  unit_cost numeric(14, 4) NOT NULL DEFAULT 0 CHECK (unit_cost >= 0),
+  conversion_note text DEFAULT ''
 );
+
+ALTER TABLE public.purchase_items ADD COLUMN IF NOT EXISTS conversion_note text DEFAULT '';
 
 -- 1.5 Products (Hanya 3 Tingkat: BASE, VARIANT, BUNDLE)
 CREATE TABLE IF NOT EXISTS public.products (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL,
-  category text NOT NULL DEFAULT 'Makanan' CHECK (category IN ('Makanan', 'Minuman', 'Paket', 'Bahan Dasar')),
+  category text NOT NULL DEFAULT 'Makanan',
   item_type text NOT NULL DEFAULT 'VARIANT' CHECK (item_type IN ('BASE', 'VARIANT', 'BUNDLE')),
   unit text NOT NULL DEFAULT 'pcs',
   batch_yield numeric(14, 4) NOT NULL DEFAULT 1 CHECK (batch_yield > 0),
@@ -108,9 +122,6 @@ ALTER TABLE public.products DROP CONSTRAINT IF EXISTS products_fulfillment_type_
 UPDATE public.products SET item_type = 'BASE' WHERE item_type = 'BASE_RECIPE';
 UPDATE public.products SET item_type = 'VARIANT' WHERE item_type = 'SINGLE';
 UPDATE public.products SET fulfillment_type = production_type WHERE fulfillment_type IS DISTINCT FROM production_type;
-
-ALTER TABLE public.products ADD CONSTRAINT products_category_check
-  CHECK (category IN ('Makanan', 'Minuman', 'Paket', 'Bahan Dasar'));
 
 ALTER TABLE public.products ADD CONSTRAINT products_item_type_check
   CHECK (item_type IN ('BASE', 'VARIANT', 'BUNDLE'));
@@ -199,12 +210,25 @@ CREATE TABLE IF NOT EXISTS public.order_items (
   order_id uuid NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
   product_id uuid REFERENCES public.products(id) ON DELETE SET NULL,
   product_name text NOT NULL,
+  category text DEFAULT '',
   qty numeric(14, 4) NOT NULL CHECK (qty > 0),
   unit_price numeric(14, 2) NOT NULL DEFAULT 0 CHECK (unit_price >= 0),
+  cost_price numeric(14, 2) NOT NULL DEFAULT 0 CHECK (cost_price >= 0),
   hpp_at_sale numeric(14, 2) NOT NULL DEFAULT 0 CHECK (hpp_at_sale >= 0),
   subtotal numeric(14, 2) NOT NULL DEFAULT 0 CHECK (subtotal >= 0),
   notes text DEFAULT ''
 );
+
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS category text DEFAULT '';
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS cost_price numeric(14, 2) NOT NULL DEFAULT 0;
+
+UPDATE public.order_items oi
+SET
+  category = COALESCE(NULLIF(oi.category, ''), p.category, 'Lainnya'),
+  cost_price = CASE WHEN oi.cost_price = 0 THEN oi.hpp_at_sale ELSE oi.cost_price END
+FROM public.products p
+WHERE oi.product_id = p.id
+  AND (COALESCE(oi.category, '') = '' OR oi.cost_price = 0);
 
 -- 1.11 Operational Expenses
 CREATE TABLE IF NOT EXISTS public.operational_expenses (
@@ -305,6 +329,8 @@ CREATE OR REPLACE FUNCTION public.recalculate_all_estimated_hpp()
 RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
 AS $$
+DECLARE
+  v_pass integer;
 BEGIN
   -- 1. Hitung BASE: (total biaya bahan mentah) / batch_yield
   UPDATE public.products p
@@ -335,16 +361,23 @@ BEGIN
   updated_at = now()
   WHERE p.item_type = 'VARIANT';
 
-  -- 3. Hitung BUNDLE dari daftar VARIANT di product_bundles
-  UPDATE public.products p
-  SET estimated_hpp = COALESCE((
-    SELECT ROUND(SUM(pb.qty * COALESCE(NULLIF(ch.actual_hpp, 0), ch.estimated_hpp, 0)), 2)
-    FROM public.product_bundles pb
-    JOIN public.products ch ON ch.id = pb.child_product_id
-    WHERE pb.bundle_product_id = p.id
-  ), 0),
-  updated_at = now()
-  WHERE p.item_type = 'BUNDLE';
+  -- 3. Hitung BUNDLE (multi-pass untuk mendukung nested bundle + bahan kemasan)
+  FOR v_pass IN 1..3 LOOP
+    UPDATE public.products p
+    SET estimated_hpp = COALESCE((
+      SELECT ROUND(SUM(pb.qty * COALESCE(NULLIF(ch.actual_hpp, 0), ch.estimated_hpp, 0)), 2)
+      FROM public.product_bundles pb
+      JOIN public.products ch ON ch.id = pb.child_product_id
+      WHERE pb.bundle_product_id = p.id
+    ), 0) + COALESCE((
+      SELECT ROUND(SUM(pr.qty_required * i.cost_per_unit), 2)
+      FROM public.product_recipes pr
+      JOIN public.ingredients i ON i.id = pr.ingredient_id
+      WHERE pr.product_id = p.id
+    ), 0),
+    updated_at = now()
+    WHERE p.item_type = 'BUNDLE';
+  END LOOP;
 END;
 $$;
 
@@ -419,7 +452,10 @@ DECLARE
   v_new_stock numeric(14, 4);
   v_new_cost numeric(14, 4);
   v_grand_total numeric(14, 2) := 0;
+  v_total_qty numeric(14, 4) := 0;
+  v_unit_labels text := '';
   v_clean_no text;
+  v_conversion_note text;
 BEGIN
   IF v_user_id IS NULL OR NOT public.is_admin() THEN
     RAISE EXCEPTION 'Akses ditolak.';
@@ -439,6 +475,7 @@ BEGIN
     v_ing_id := (v_item->>'ingredient_id')::uuid;
     v_qty := COALESCE((v_item->>'qty')::numeric, 0);
     v_total_cost := COALESCE((v_item->>'total_cost')::numeric, 0);
+    v_conversion_note := COALESCE(trim(v_item->>'conversion_note'), '');
     IF v_qty <= 0 THEN RAISE EXCEPTION 'Jumlah beli harus lebih dari 0.'; END IF;
 
     SELECT * INTO v_ing FROM public.ingredients WHERE id = v_ing_id FOR UPDATE;
@@ -453,21 +490,30 @@ BEGIN
     END IF;
 
     UPDATE public.ingredients SET current_stock = v_new_stock, cost_per_unit = v_new_cost, updated_at = now() WHERE id = v_ing_id;
-    INSERT INTO public.purchase_items (purchase_id, ingredient_id, qty, total_cost, unit_cost) VALUES (v_purchase_id, v_ing_id, v_qty, v_total_cost, v_unit_cost);
+    INSERT INTO public.purchase_items (purchase_id, ingredient_id, qty, total_cost, unit_cost, conversion_note)
+    VALUES (v_purchase_id, v_ing_id, v_qty, v_total_cost, v_unit_cost, v_conversion_note);
     INSERT INTO public.stock_movements (ingredient_id, type, qty, unit_cost, notes, created_by)
     VALUES (
       v_ing_id,
       'IN',
       v_qty,
       v_unit_cost,
-      'Pembelian Bahan' || CASE WHEN NULLIF(trim(p_supplier_name), '') IS NOT NULL THEN ' (' || trim(p_supplier_name) || ')' ELSE '' END,
+      'Pembelian Bahan'
+        || CASE WHEN v_conversion_note <> '' THEN ' [' || v_conversion_note || ']' ELSE '' END
+        || CASE WHEN NULLIF(trim(p_supplier_name), '') IS NOT NULL THEN ' (' || trim(p_supplier_name) || ')' ELSE '' END,
       v_user_id
     );
 
     v_grand_total := v_grand_total + v_total_cost;
+    v_total_qty := v_total_qty + v_qty;
+    IF v_conversion_note <> '' THEN
+      v_unit_labels := CASE WHEN v_unit_labels = '' THEN v_conversion_note ELSE v_unit_labels || ', ' || v_conversion_note END;
+    END IF;
   END LOOP;
 
-  UPDATE public.purchases SET total_amount = v_grand_total WHERE id = v_purchase_id;
+  UPDATE public.purchases
+  SET total_amount = v_grand_total, purchase_qty = v_total_qty, purchase_unit_label = v_unit_labels
+  WHERE id = v_purchase_id;
   PERFORM public.recalculate_all_estimated_hpp();
 
   RETURN jsonb_build_object('id', v_purchase_id, 'purchase_number', v_clean_no, 'total_amount', v_grand_total);
@@ -650,7 +696,8 @@ CREATE OR REPLACE FUNCTION public._deduct_direct_product_stock(
   p_product_id uuid,
   p_qty numeric,
   p_invoice_number text,
-  p_user_id uuid
+  p_user_id uuid,
+  p_depth integer DEFAULT 0
 )
 RETURNS numeric
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
@@ -658,13 +705,47 @@ AS $$
 DECLARE
   v_product public.products%ROWTYPE;
   v_rec RECORD;
+  v_bundle_row RECORD;
+  v_child_hpp numeric(14, 4);
+  v_bundle_hpp numeric(14, 4) := 0;
   v_needed numeric(14, 4);
   v_recipe_hpp numeric(14, 4) := 0;
   v_has_recipe boolean := false;
   v_sub_hpp numeric(14, 4);
 BEGIN
+  IF p_depth > 5 THEN
+    RAISE EXCEPTION 'Terdeteksi referensi paket melingkar (circular bundle).';
+  END IF;
+
   SELECT * INTO v_product FROM public.products WHERE id = p_product_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Produk tidak ditemukan.'; END IF;
+
+  IF v_product.item_type = 'BUNDLE' THEN
+    FOR v_bundle_row IN SELECT child_product_id, qty FROM public.product_bundles WHERE bundle_product_id = v_product.id
+    LOOP
+      v_child_hpp := public._deduct_direct_product_stock(v_bundle_row.child_product_id, v_bundle_row.qty * p_qty, p_invoice_number, p_user_id, p_depth + 1);
+      v_bundle_hpp := v_bundle_hpp + (v_bundle_row.qty * v_child_hpp);
+    END LOOP;
+
+    FOR v_rec IN
+      SELECT pr.ingredient_id, pr.qty_required, i.name AS ing_name, i.unit AS ing_unit, i.current_stock AS ing_stock, i.cost_per_unit AS ing_cost
+      FROM public.product_recipes pr
+      JOIN public.ingredients i ON i.id = pr.ingredient_id
+      WHERE pr.product_id = v_product.id AND pr.ingredient_id IS NOT NULL
+    LOOP
+      v_needed := v_rec.qty_required * p_qty;
+      IF v_rec.ing_stock < v_needed THEN
+        RAISE EXCEPTION 'Stok kemasan "%" untuk "%" tidak mencukupi (tersedia: % %, butuh: % %).',
+          v_rec.ing_name, v_product.name, v_rec.ing_stock, v_rec.ing_unit, v_needed, v_rec.ing_unit;
+      END IF;
+      UPDATE public.ingredients SET current_stock = current_stock - v_needed, updated_at = now() WHERE id = v_rec.ingredient_id;
+      INSERT INTO public.stock_movements (ingredient_id, type, qty, unit_cost, notes, created_by)
+      VALUES (v_rec.ingredient_id, 'OUT_SALES', v_needed, v_rec.ing_cost, 'POS ' || p_invoice_number || ' - ' || p_qty || 'x ' || v_product.name, p_user_id);
+      v_bundle_hpp := v_bundle_hpp + (v_rec.qty_required * v_rec.ing_cost);
+    END LOOP;
+
+    RETURN ROUND(v_bundle_hpp, 2);
+  END IF;
 
   IF v_product.production_type = 'BATCH' OR v_product.item_type = 'BASE' THEN
     IF v_product.current_stock < p_qty THEN
@@ -781,32 +862,25 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'Produk tidak ditemukan.'; END IF;
     IF NOT v_product.is_active THEN RAISE EXCEPTION 'Produk "%" sedang nonaktif.', v_product.name; END IF;
 
-    IF v_product.item_type = 'BUNDLE' THEN
-      v_hpp_at_sale := 0;
-      FOR v_bundle_row IN SELECT child_product_id, qty FROM public.product_bundles WHERE bundle_product_id = v_product.id
-      LOOP
-        v_child_hpp := public._deduct_direct_product_stock(v_bundle_row.child_product_id, v_bundle_row.qty * v_qty, v_invoice_number, v_user_id);
-        v_hpp_at_sale := v_hpp_at_sale + (v_bundle_row.qty * v_child_hpp);
-      END LOOP;
-    ELSE
-      v_hpp_at_sale := public._deduct_direct_product_stock(v_product.id, v_qty, v_invoice_number, v_user_id);
-    END IF;
+    v_hpp_at_sale := public._deduct_direct_product_stock(v_product.id, v_qty, v_invoice_number, v_user_id, 0);
 
     v_item_subtotal := ROUND(v_product.selling_price * v_qty, 2);
     v_subtotal := v_subtotal + v_item_subtotal;
     v_total_hpp := v_total_hpp + ROUND(v_hpp_at_sale * v_qty, 2);
 
     INSERT INTO public.order_items (
-      order_id, product_id, product_name, qty, unit_price, hpp_at_sale, subtotal, notes
+      order_id, product_id, product_name, category, qty, unit_price, cost_price, hpp_at_sale, subtotal, notes
     ) VALUES (
-      v_order_id, v_product.id, v_product.name, v_qty, v_product.selling_price, v_hpp_at_sale, v_item_subtotal, v_item_notes
+      v_order_id, v_product.id, v_product.name, COALESCE(NULLIF(v_product.category, ''), 'Lainnya'), v_qty, v_product.selling_price, v_hpp_at_sale, v_hpp_at_sale, v_item_subtotal, v_item_notes
     );
 
     v_created_items := v_created_items || jsonb_build_object(
       'product_id', v_product.id,
       'product_name', v_product.name,
+      'category', COALESCE(NULLIF(v_product.category, ''), 'Lainnya'),
       'qty', v_qty,
       'unit_price', v_product.selling_price,
+      'cost_price', v_hpp_at_sale,
       'hpp_at_sale', v_hpp_at_sale,
       'subtotal', v_item_subtotal,
       'notes', v_item_notes

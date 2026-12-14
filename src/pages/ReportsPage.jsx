@@ -10,11 +10,14 @@ import {
   Award,
   CheckCircle2,
   AlertTriangle,
+  Users,
+  PieChart,
 } from 'lucide-react';
 import { db } from '../services/db';
 import { useToast } from '../contexts/ToastContext';
 import {
   exportToCsv,
+  formatDateTimeWita,
   formatDateWita,
   formatNumber,
   formatRp,
@@ -23,9 +26,27 @@ import {
   witaDateRangeToIso,
 } from '../utils/format';
 
+const SPLITS_STORAGE_KEY = 'kasilaku_investor_splits_v1';
+
+function getDefaultSplitForCategory(cat) {
+  const lower = String(cat || '').toLowerCase();
+  if (lower === 'makanan' || lower === 'kue') return 2;
+  return 1;
+}
+
+function matchesCategoryFilter(cat, filterVal) {
+  if (filterVal === 'ALL') return true;
+  if (filterVal === '__FOOD_CAKE__') {
+    const lower = String(cat || '').toLowerCase();
+    return lower === 'makanan' || lower === 'kue';
+  }
+  return cat === filterVal;
+}
+
 export default function ReportsPage() {
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState('pnl');
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [startDate, setStartDate] = useState(() => getWitaDateOffset(29));
   const [endDate, setEndDate] = useState(() => getWitaDateString());
 
@@ -33,23 +54,48 @@ export default function ReportsPage() {
   const [movements, setMovements] = useState([]);
   const [orders, setOrders] = useState([]);
   const [expenses, setExpenses] = useState([]);
+  const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  const [investorSplits, setInvestorSplits] = useState(() => {
+    try {
+      const saved = localStorage.getItem(SPLITS_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const updateCategorySplit = (cat, val) => {
+    const num = Math.max(1, parseInt(val, 10) || 1);
+    setInvestorSplits((prev) => {
+      const next = { ...prev, [cat]: num };
+      try {
+        localStorage.setItem(SPLITS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  };
 
   const loadReports = useCallback(async () => {
     setLoading(true);
     try {
       const { startIso, endIso } = witaDateRangeToIso(startDate, endDate);
-      const [purData, movData, ordData, expData] = await Promise.all([
+      const [purData, movData, ordData, expData, prodData] = await Promise.all([
         db.getPurchasesInRange({ startDate, endDate }),
         db.getStockMovementsInRange({ startIso, endIso }),
         db.getOrders({ startIso, endIso }),
         db.getOperationalExpenses({ startDate, endDate }),
+        db.getProducts(),
       ]);
 
       setPurchases(purData);
       setMovements(movData);
       setOrders(ordData);
       setExpenses(expData);
+      setProducts(prodData);
     } catch (err) {
       showToast(err.message || 'Gagal memuat laporan.', 'error');
     } finally {
@@ -153,11 +199,75 @@ export default function ReportsPage() {
     };
   }, [movements]);
 
+  const productsMap = useMemo(
+    () => new Map(products.map((p) => [p.id, p])),
+    [products]
+  );
+
+  // Pecah semua order_items dengan kategori & modal per item + hitung rekap per kategori
+  const categoryBreakdown = useMemo(() => {
+    const catMap = new Map();
+
+    for (const o of orders) {
+      const orderSub = Number(o.subtotal || 0);
+      const orderDisc = Number(o.discount || 0);
+      const netRatio = orderSub > 0 ? Math.max(0, 1 - orderDisc / orderSub) : 1;
+
+      for (const it of o.order_items || []) {
+        const cat =
+          it.category ||
+          productsMap.get(it.product_id)?.category ||
+          'Lainnya';
+        const qty = Number(it.qty || 0);
+        const gross = Number(it.subtotal || 0);
+        const net = gross * netRatio;
+        const unitCost =
+          Number(it.cost_price) > 0
+            ? Number(it.cost_price)
+            : Number(it.hpp_at_sale || 0);
+        const hpp = unitCost * qty;
+
+        const curr = catMap.get(cat) || {
+          category: cat,
+          qty: 0,
+          grossRevenue: 0,
+          netRevenue: 0,
+          hpp: 0,
+          grossProfit: 0,
+        };
+        curr.qty += qty;
+        curr.grossRevenue += gross;
+        curr.netRevenue += net;
+        curr.hpp += hpp;
+        curr.grossProfit = curr.grossRevenue - curr.hpp;
+        catMap.set(cat, curr);
+      }
+    }
+
+    return Array.from(catMap.values()).sort((a, b) => b.grossRevenue - a.grossRevenue);
+  }, [orders, productsMap]);
+
+  const categoryFilterOptions = useMemo(() => {
+    const cats = categoryBreakdown.map((c) => c.category);
+    const hasFoodOrCake = cats.some(
+      (c) => c.toLowerCase() === 'makanan' || c.toLowerCase() === 'kue'
+    );
+    const opts = [{ id: 'ALL', label: 'Semua Kategori' }];
+    if (hasFoodOrCake) {
+      opts.push({ id: '__FOOD_CAKE__', label: 'Makanan & Kue' });
+    }
+    for (const c of cats) {
+      opts.push({ id: c, label: c });
+    }
+    return opts;
+  }, [categoryBreakdown]);
+
   const financeSummary = useMemo(() => {
     let omzetKotor = 0;
     let totalDiskon = 0;
     let omzetBersih = 0;
     let totalHpp = 0;
+    let matchingOrderCount = 0;
 
     const byPayment = {
       CASH: { count: 0, total: 0 },
@@ -165,38 +275,78 @@ export default function ReportsPage() {
       TRANSFER: { count: 0, total: 0 },
     };
     const menuMap = new Map();
+    const itemRows = [];
 
     for (const o of orders) {
-      const sub = Number(o.subtotal || 0);
-      const disc = Number(o.discount || 0);
-      const net = Number(o.total_amount || 0);
-      const itemHpp = (o.order_items || []).reduce(
-        (acc, it) => acc + Number(it.hpp_at_sale || 0) * Number(it.qty || 0),
-        0
-      );
-      const hpp = itemHpp > 0 ? itemHpp : Number(o.total_hpp || 0);
+      const orderSub = Number(o.subtotal || 0);
+      const orderDisc = Number(o.discount || 0);
+      const netRatio = orderSub > 0 ? Math.max(0, 1 - orderDisc / orderSub) : 1;
 
-      omzetKotor += sub;
-      totalDiskon += disc;
-      omzetBersih += net;
-      totalHpp += hpp;
-
-      if (byPayment[o.payment_method]) {
-        byPayment[o.payment_method].count += 1;
-        byPayment[o.payment_method].total += net;
-      }
+      let orderMatchedGross = 0;
+      let orderMatchedNet = 0;
+      let orderMatchedHpp = 0;
+      let hasMatchingItem = false;
 
       for (const it of o.order_items || []) {
-        const curr = menuMap.get(it.product_name) || {
+        const cat =
+          it.category ||
+          productsMap.get(it.product_id)?.category ||
+          'Lainnya';
+
+        if (!matchesCategoryFilter(cat, selectedCategory)) continue;
+
+        hasMatchingItem = true;
+        const qty = Number(it.qty || 0);
+        const itemGross = Number(it.subtotal || 0);
+        const itemNet = itemGross * netRatio;
+        const unitCost =
+          Number(it.cost_price) > 0
+            ? Number(it.cost_price)
+            : Number(it.hpp_at_sale || 0);
+        const itemHpp = unitCost * qty;
+
+        orderMatchedGross += itemGross;
+        orderMatchedNet += itemNet;
+        orderMatchedHpp += itemHpp;
+
+        const key = `${it.product_name}__${cat}`;
+        const curr = menuMap.get(key) || {
           name: it.product_name,
+          category: cat,
           qty: 0,
           revenue: 0,
           hpp: 0,
         };
-        curr.qty += Number(it.qty || 0);
-        curr.revenue += Number(it.subtotal || 0);
-        curr.hpp += Number(it.hpp_at_sale || 0) * Number(it.qty || 0);
-        menuMap.set(it.product_name, curr);
+        curr.qty += qty;
+        curr.revenue += itemGross;
+        curr.hpp += itemHpp;
+        menuMap.set(key, curr);
+
+        itemRows.push({
+          id: it.id || `${o.id}-${it.product_name}`,
+          invoice_number: o.invoice_number,
+          created_at: o.created_at,
+          payment_method: o.payment_method,
+          product_name: it.product_name,
+          category: cat,
+          qty,
+          revenue: itemGross,
+          hpp: itemHpp,
+          profit: itemGross - itemHpp,
+        });
+      }
+
+      if (hasMatchingItem) {
+        matchingOrderCount += 1;
+        omzetKotor += orderMatchedGross;
+        omzetBersih += orderMatchedNet;
+        totalDiskon += Math.max(0, orderMatchedGross - orderMatchedNet);
+        totalHpp += orderMatchedHpp;
+
+        if (byPayment[o.payment_method]) {
+          byPayment[o.payment_method].count += 1;
+          byPayment[o.payment_method].total += orderMatchedNet;
+        }
       }
     }
 
@@ -214,10 +364,12 @@ export default function ReportsPage() {
       );
     }
 
-    const netProfit = grossProfit - totalOperational;
+    const netProfit =
+      selectedCategory === 'ALL' ? grossProfit - totalOperational : grossProfit;
     const netMarginPct = omzetBersih > 0 ? (netProfit / omzetBersih) * 100 : 0;
 
     return {
+      matchingOrderCount,
       omzetKotor,
       totalDiskon,
       omzetBersih,
@@ -233,8 +385,9 @@ export default function ReportsPage() {
       netMarginPct,
       byPayment,
       menuRanking: Array.from(menuMap.values()).sort((a, b) => b.qty - a.qty),
+      itemRows,
     };
-  }, [orders, expenses]);
+  }, [orders, expenses, productsMap, selectedCategory]);
 
   const handleExportCurrentTab = () => {
     if (activeTab === 'purchases') {
@@ -291,10 +444,17 @@ export default function ReportsPage() {
         showToast('Tidak ada data penjualan untuk diekspor.', 'info');
         return;
       }
+      const catSlug =
+        selectedCategory === 'ALL'
+          ? 'semua'
+          : selectedCategory === '__FOOD_CAKE__'
+          ? 'makanan-kue'
+          : selectedCategory.toLowerCase().replace(/[^a-z0-9]+/g, '-');
       exportToCsv(
-        `laporan-penjualan-${startDate}_sd_${endDate}.csv`,
+        `laporan-penjualan-${catSlug}-${startDate}_sd_${endDate}.csv`,
         [
           { key: 'name', label: 'Menu / Varian' },
+          { key: 'category', label: 'Kategori' },
           { key: 'qty', label: 'Qty Terjual' },
           { key: 'revenue', label: 'Omzet (Rp)' },
           { key: 'hpp', label: 'HPP Terjual (Rp)' },
@@ -315,6 +475,16 @@ export default function ReportsPage() {
           { key: 'keterangan', label: 'Keterangan' },
         ],
         [
+          ...categoryBreakdown.map((c) => {
+            const splitCount =
+              investorSplits[c.category] || getDefaultSplitForCategory(c.category);
+            const perPerson = c.grossProfit / splitCount;
+            return {
+              pos: `Kategori ${c.category} (Omzet ${formatRp(c.grossRevenue)} - HPP ${formatRp(c.hpp)})`,
+              nilai: c.grossProfit,
+              keterangan: `Bagi ${splitCount} pemodal = ${formatRp(perPerson)} / orang`,
+            };
+          }),
           {
             pos: 'Pendapatan Penjualan (Omzet Bersih)',
             nilai: financeSummary.omzetBersih,
@@ -611,6 +781,102 @@ export default function ReportsPage() {
         </div>
       ) : activeTab === 'sales' ? (
         <div className="space-y-5">
+          {/* Filter Tab Kategori */}
+          <div className="boutique-card p-3.5 flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-400 mr-1">
+              Filter Kategori:
+            </span>
+            {categoryFilterOptions.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setSelectedCategory(opt.id)}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all ${
+                  selectedCategory === opt.id
+                    ? 'bg-blue-600 dark:bg-sky-500 text-white dark:text-slate-950 border-transparent shadow-xs'
+                    : 'bg-[#F8FBFF] dark:bg-[#0B1120] text-slate-600 dark:text-slate-300 border-blue-100 dark:border-[#1E3A8A]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Kartu Ringkasan Per Kategori & Kalkulator Bagi Hasil */}
+          {categoryBreakdown.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <PieChart className="w-4 h-4 text-sky-500" strokeWidth={1.75} />
+                Rekap & Bagi Hasil Per Kategori
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 tabular-nums">
+                {categoryBreakdown.map((catRow) => {
+                  const splitCount =
+                    investorSplits[catRow.category] ||
+                    getDefaultSplitForCategory(catRow.category);
+                  const profitPerPerson = catRow.grossProfit / splitCount;
+                  return (
+                    <div key={catRow.category} className="boutique-card p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="px-3 py-1 rounded-full bg-blue-50 dark:bg-sky-950/60 border border-blue-100 dark:border-[#1E3A8A] text-xs font-extrabold text-blue-600 dark:text-sky-300">
+                          {catRow.category}
+                        </span>
+                        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                          {formatNumber(catRow.qty)} terjual
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 text-xs">
+                        <div>
+                          <p className="text-[11px] text-slate-400">Omzet</p>
+                          <p className="font-bold text-slate-900 dark:text-white">
+                            {formatRp(catRow.grossRevenue)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] text-slate-400">Modal (HPP)</p>
+                          <p className="font-bold text-slate-600 dark:text-slate-300">
+                            {formatRp(catRow.hpp)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] text-slate-400">Laba Kotor</p>
+                          <p className="font-extrabold text-emerald-600 dark:text-emerald-300">
+                            {formatRp(catRow.grossProfit)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-blue-100/80 dark:border-[#1E3A8A] flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          <Users className="w-3.5 h-3.5 text-sky-500" strokeWidth={1.75} />
+                          Bagi Rata:
+                          <input
+                            type="number"
+                            min="1"
+                            max="99"
+                            value={splitCount}
+                            onChange={(e) =>
+                              updateCategorySplit(catRow.category, e.target.value)
+                            }
+                            className="w-12 h-7 px-1.5 rounded-lg border border-blue-100 dark:border-[#1E3A8A] bg-[#F8FBFF] dark:bg-[#0B1120] text-center font-bold text-xs text-slate-900 dark:text-white"
+                          />
+                          org
+                        </label>
+                        <div className="text-right">
+                          <p className="text-[10px] text-slate-400">Laba / Orang</p>
+                          <p className="text-sm font-extrabold text-blue-600 dark:text-sky-300">
+                            {formatRp(profitPerPerson)}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 tabular-nums">
             <div className="boutique-card p-5">
               <p className="text-xs font-semibold text-slate-400 uppercase">Omzet Kotor</p>
@@ -624,7 +890,7 @@ export default function ReportsPage() {
             </div>
             <div className="boutique-card p-5">
               <p className="text-xs font-semibold text-slate-400 uppercase">
-                Omzet Bersih ({orders.length} trx)
+                Omzet Bersih ({financeSummary.matchingOrderCount} trx)
               </p>
               <p className="text-2xl font-extrabold text-blue-600 dark:text-sky-300 mt-1">
                 {formatRp(financeSummary.omzetBersih)}
@@ -685,9 +951,14 @@ export default function ReportsPage() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-700/70 tabular-nums">
                   {financeSummary.menuRanking.map((m, i) => (
-                    <tr key={m.name}>
+                    <tr key={`${m.name}-${m.category}`}>
                       <td className="py-3 px-4 font-bold text-slate-400">{i + 1}</td>
-                      <td className="py-3 px-4 font-bold">{m.name}</td>
+                      <td className="py-3 px-4">
+                        <p className="font-bold">{m.name}</p>
+                        <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+                          {m.category}
+                        </span>
+                      </td>
                       <td className="py-3 px-4 text-right font-bold text-blue-600 dark:text-sky-300">
                         {formatNumber(m.qty)}
                       </td>
@@ -702,10 +973,120 @@ export default function ReportsPage() {
               </table>
             </div>
           </div>
+
+          {/* Rincian Item Terjual (Tersaring sesuai Kategori) */}
+          <div className="boutique-card overflow-hidden">
+            <div className="px-5 py-4 border-b border-blue-100/80 dark:border-[#1E3A8A] flex items-center justify-between">
+              <h2 className="font-bold text-sm sm:text-base">
+                Rincian Item Transaksi ({financeSummary.itemRows.length} baris)
+              </h2>
+            </div>
+            {financeSummary.itemRows.length === 0 ? (
+              <p className="text-sm text-slate-400 text-center py-10">
+                Belum ada transaksi pada kategori & periode ini.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs sm:text-sm text-left">
+                  <thead className="bg-[#F8FBFF] dark:bg-[#0B1120]/60 border-b border-blue-100 dark:border-[#1E3A8A] text-[11px] uppercase text-slate-500">
+                    <tr>
+                      <th className="py-3 px-4">Invoice & Waktu</th>
+                      <th className="py-3 px-4">Menu</th>
+                      <th className="py-3 px-4">Kategori</th>
+                      <th className="py-3 px-4 text-right">Qty</th>
+                      <th className="py-3 px-4 text-right">Omzet</th>
+                      <th className="py-3 px-4 text-right">HPP</th>
+                      <th className="py-3 px-4 text-right">Laba</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-700/70 tabular-nums">
+                    {financeSummary.itemRows.slice(0, 100).map((row) => (
+                      <tr key={row.id}>
+                        <td className="py-2.5 px-4">
+                          <p className="font-mono font-bold text-xs">{row.invoice_number}</p>
+                          <p className="text-[11px] text-slate-400">
+                            {formatDateTimeWita(row.created_at)}
+                          </p>
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold">{row.product_name}</td>
+                        <td className="py-2.5 px-4">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 dark:bg-[#0B1120] text-blue-600 dark:text-sky-300 border border-blue-100 dark:border-[#1E3A8A]">
+                            {row.category}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-bold">
+                          {formatNumber(row.qty)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right">{formatRp(row.revenue)}</td>
+                        <td className="py-2.5 px-4 text-right text-slate-400">
+                          {formatRp(row.hpp)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-bold text-emerald-600 dark:text-emerald-300">
+                          {formatRp(row.profit)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         /* TAB 4: KEUNTUNGAN & KERUGIAN */
-        <div className="space-y-5 max-w-4xl">
+        <div className="space-y-5 max-w-5xl">
+          {/* Rekap Bagi Hasil Per Kategori di Laba Rugi */}
+          {categoryBreakdown.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 tabular-nums">
+              {categoryBreakdown.map((catRow) => {
+                const splitCount =
+                  investorSplits[catRow.category] ||
+                  getDefaultSplitForCategory(catRow.category);
+                const profitPerPerson = catRow.grossProfit / splitCount;
+                return (
+                  <div key={catRow.category} className="boutique-card p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="px-3 py-1 rounded-full bg-blue-50 dark:bg-sky-950/60 border border-blue-100 dark:border-[#1E3A8A] text-xs font-extrabold text-blue-600 dark:text-sky-300">
+                        {catRow.category}
+                      </span>
+                      <span className="text-xs text-slate-400">
+                        {formatNumber(catRow.qty)} pcs
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-500 dark:text-slate-400">Omzet − HPP</span>
+                      <span className="font-bold">
+                        {formatRp(catRow.grossRevenue)} − {formatRp(catRow.hpp)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-sm font-extrabold text-emerald-600 dark:text-emerald-300">
+                      <span>Laba Kategori</span>
+                      <span>{formatRp(catRow.grossProfit)}</span>
+                    </div>
+                    <div className="pt-2 border-t border-blue-100/80 dark:border-[#1E3A8A] flex items-center justify-between gap-2">
+                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Pemodal:
+                        <input
+                          type="number"
+                          min="1"
+                          max="99"
+                          value={splitCount}
+                          onChange={(e) =>
+                            updateCategorySplit(catRow.category, e.target.value)
+                          }
+                          className="w-12 h-7 px-1.5 rounded-lg border border-blue-100 dark:border-[#1E3A8A] bg-[#F8FBFF] dark:bg-[#0B1120] text-center font-bold text-xs text-slate-900 dark:text-white"
+                        />
+                        org
+                      </label>
+                      <span className="text-xs font-extrabold text-blue-600 dark:text-sky-300">
+                        {formatRp(profitPerPerson)} / org
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           <div
             className={`rounded-2xl border p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
               financeSummary.netProfit >= 0

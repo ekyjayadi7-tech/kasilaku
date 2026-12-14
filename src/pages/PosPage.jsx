@@ -24,10 +24,8 @@ import { formatNumber, formatRp } from '../utils/format';
 import { getProductAvailableQty } from '../utils/stock';
 import ReceiptModal from '../components/ReceiptModal';
 
-const CATEGORIES = ['Semua', 'Makanan', 'Minuman', 'Paket'];
-
 function getCategoryStyle(category) {
-  if (category === 'Makanan') {
+  if (category === 'Makanan' || category === 'Kue') {
     return {
       pill: 'bg-rose-50 text-rose-600 border-rose-100 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-900/50',
       thumb: 'from-rose-50 to-orange-50/60 dark:from-rose-950/30 dark:to-slate-800',
@@ -43,7 +41,7 @@ function getCategoryStyle(category) {
       Icon: Coffee,
     };
   }
-  if (category === 'Paket') {
+  if (category === 'Paket' || category === 'Kemasan / Paket') {
     return {
       pill: 'bg-indigo-50 text-indigo-600 border-indigo-100 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-900/50',
       thumb: 'from-indigo-50 to-sky-50/70 dark:from-indigo-950/30 dark:to-slate-800',
@@ -136,6 +134,14 @@ export default function PosPage() {
     () => allProducts.filter((p) => p.is_active && p.item_type !== 'BASE'),
     [allProducts]
   );
+
+  const posCategories = useMemo(() => {
+    const set = new Set(['Semua']);
+    for (const p of activeProducts) {
+      if (p.category) set.add(p.category);
+    }
+    return Array.from(set);
+  }, [activeProducts]);
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -587,7 +593,7 @@ export default function PosPage() {
             />
           </div>
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
-            {CATEGORIES.map((cat) => (
+            {posCategories.map((cat) => (
               <button
                 key={cat}
                 onClick={() => setCategory(cat)}

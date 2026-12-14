@@ -17,6 +17,28 @@ import { formatNumber, formatRp } from '../utils/format';
 import { calcMarginPercent, getEffectiveHpp } from '../utils/stock';
 import Modal from '../components/Modal';
 
+const DEFAULT_CATEGORIES = ['Kue', 'Makanan', 'Minuman', 'Kemasan / Paket'];
+
+function wouldCreateCycle(parentId, candidateId, allBundles) {
+  if (!parentId) return false;
+  if (parentId === candidateId) return true;
+  const visited = new Set([candidateId]);
+  const queue = [candidateId];
+  while (queue.length > 0) {
+    const curr = queue.shift();
+    for (const b of allBundles) {
+      if (b.bundle_product_id === curr) {
+        if (b.child_product_id === parentId) return true;
+        if (!visited.has(b.child_product_id)) {
+          visited.add(b.child_product_id);
+          queue.push(b.child_product_id);
+        }
+      }
+    }
+  }
+  return false;
+}
+
 const ITEM_TYPE_META = {
   BASE: {
     label: 'Adonan Utama',
@@ -45,6 +67,7 @@ export default function ProductsPage() {
 
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
+  const [categoryFilter, setCategoryFilter] = useState('ALL');
 
   // Unified 3-Tier Form Modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -54,7 +77,9 @@ export default function ProductsPage() {
   // Common fields
   const [itemType, setItemType] = useState('VARIANT');
   const [name, setName] = useState('');
-  const [category, setCategory] = useState('Makanan');
+  const [category, setCategory] = useState('Kue');
+  const [customCategoryMode, setCustomCategoryMode] = useState(false);
+  const [customCategoryInput, setCustomCategoryInput] = useState('');
   const [unit, setUnit] = useState('pcs');
   const [sellingPrice, setSellingPrice] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -71,8 +96,9 @@ export default function ProductsPage() {
   const [initialStock, setInitialStock] = useState('0');
   const [extraIngRows, setExtraIngRows] = useState([]);
 
-  // BUNDLE fields
+  // BUNDLE fields (produk varian/paket + bahan kemasan)
   const [bundleRows, setBundleRows] = useState([]);
+  const [bundleExtraIngRows, setBundleExtraIngRows] = useState([]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -118,6 +144,27 @@ export default function ProductsPage() {
     [products]
   );
 
+  const availableBundleChildren = useMemo(
+    () =>
+      products.filter(
+        (p) =>
+          p.item_type !== 'BASE' &&
+          p.id !== editingProduct?.id &&
+          !wouldCreateCycle(editingProduct?.id, p.id, bundles)
+      ),
+    [products, editingProduct, bundles]
+  );
+
+  const availableCategories = useMemo(() => {
+    const set = new Set(DEFAULT_CATEGORIES);
+    for (const p of products) {
+      if (p.item_type !== 'BASE' && p.category && p.category !== 'Bahan Dasar') {
+        set.add(p.category);
+      }
+    }
+    return Array.from(set);
+  }, [products]);
+
   // Open Create Modal
   const openCreateModal = (defaultType = 'VARIANT') => {
     setEditingProduct(null);
@@ -126,6 +173,8 @@ export default function ProductsPage() {
     setImageUrl('');
     setSellingPrice(defaultType === 'BASE' ? '0' : '');
     setIsActive(defaultType !== 'BASE');
+    setCustomCategoryMode(false);
+    setCustomCategoryInput('');
 
     // BASE defaults
     setBatchYield('1000');
@@ -136,7 +185,7 @@ export default function ProductsPage() {
     );
 
     // VARIANT defaults
-    setCategory(defaultType === 'BUNDLE' ? 'Paket' : 'Makanan');
+    setCategory(defaultType === 'BUNDLE' ? 'Kemasan / Paket' : 'Kue');
     setUnit(defaultType === 'BASE' ? 'gram' : defaultType === 'BUNDLE' ? 'paket' : 'pcs');
     setParentBaseId(baseProducts[0]?.id || '');
     setBaseQtyReq('30');
@@ -150,6 +199,7 @@ export default function ProductsPage() {
         ? [{ child_product_id: variantProducts[0].id, qty: '1' }]
         : []
     );
+    setBundleExtraIngRows([]);
 
     setModalOpen(true);
   };
@@ -161,6 +211,8 @@ export default function ProductsPage() {
     setItemType(type);
     setName(p.name);
     setCategory(p.category || 'Makanan');
+    setCustomCategoryMode(false);
+    setCustomCategoryInput('');
     setUnit(p.unit || 'pcs');
     setSellingPrice(String(p.selling_price || 0));
     setImageUrl(p.image_url || '');
@@ -200,6 +252,14 @@ export default function ProductsPage() {
           qty: String(b.qty),
         }))
       );
+      setBundleExtraIngRows(
+        prodRecipes
+          .filter((r) => r.ingredient_id)
+          .map((r) => ({
+            ingredient_id: r.ingredient_id,
+            qty_required: String(r.qty_required),
+          }))
+      );
     }
 
     setModalOpen(true);
@@ -207,18 +267,20 @@ export default function ProductsPage() {
 
   const handleSwitchType = (nextType) => {
     setItemType(nextType);
+    setCustomCategoryMode(false);
+    setCustomCategoryInput('');
     if (nextType === 'BASE') {
       setCategory('Bahan Dasar');
       setUnit('gram');
       setSellingPrice('0');
       setIsActive(false);
     } else if (nextType === 'VARIANT') {
-      setCategory((prev) => (prev === 'Bahan Dasar' || prev === 'Paket' ? 'Makanan' : prev));
+      setCategory((prev) => (prev === 'Bahan Dasar' || prev === 'Paket' ? 'Kue' : prev));
       setUnit('pcs');
       setIsActive(true);
       if (!parentBaseId && baseProducts[0]) setParentBaseId(baseProducts[0].id);
     } else {
-      setCategory('Paket');
+      setCategory('Kemasan / Paket');
       setUnit('paket');
       setIsActive(true);
     }
@@ -250,19 +312,31 @@ export default function ProductsPage() {
     return { basePortionCost, extraCost, totalHpp };
   }, [parentBaseId, baseQtyReq, extraIngRows, productsMap, ingredientsMap]);
 
-  const bundleTotalHpp = useMemo(
-    () =>
-      bundleRows.reduce((sum, r) => {
-        const ch = productsMap.get(r.child_product_id);
-        return sum + (Number(r.qty) || 0) * getEffectiveHpp(ch);
-      }, 0),
-    [bundleRows, productsMap]
-  );
+  const bundleTotalHpp = useMemo(() => {
+    const prodCost = bundleRows.reduce((sum, r) => {
+      const ch = productsMap.get(r.child_product_id);
+      return sum + (Number(r.qty) || 0) * getEffectiveHpp(ch);
+    }, 0);
+    const packCost = bundleExtraIngRows.reduce((sum, r) => {
+      const ing = ingredientsMap.get(r.ingredient_id);
+      return sum + (Number(r.qty_required) || 0) * (Number(ing?.cost_per_unit) || 0);
+    }, 0);
+    return prodCost + packCost;
+  }, [bundleRows, bundleExtraIngRows, productsMap, ingredientsMap]);
 
   // ---------- SAVE HANDLER ----------
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!name.trim()) return;
+
+    const resolvedCategory = customCategoryMode
+      ? customCategoryInput.trim()
+      : category.trim();
+
+    if (itemType !== 'BASE' && !resolvedCategory) {
+      showToast('Pilih atau ketik nama kategori menu.', 'error');
+      return;
+    }
 
     // Validasi spesifik per tipe
     if (itemType === 'BASE') {
@@ -288,8 +362,11 @@ export default function ProductsPage() {
       const validChildren = bundleRows.filter(
         (r) => r.child_product_id && Number(r.qty) > 0
       );
-      if (validChildren.length === 0) {
-        showToast('Pilih minimal 1 Menu Varian di dalam Paket.', 'error');
+      const validPack = bundleExtraIngRows.filter(
+        (r) => r.ingredient_id && Number(r.qty_required) > 0
+      );
+      if (validChildren.length === 0 && validPack.length === 0) {
+        showToast('Pilih minimal 1 menu atau bahan kemasan di dalam Paket.', 'error');
         return;
       }
     }
@@ -298,12 +375,7 @@ export default function ProductsPage() {
     try {
       const payload = {
         name: name.trim(),
-        category:
-          itemType === 'BASE'
-            ? 'Bahan Dasar'
-            : itemType === 'BUNDLE'
-            ? 'Paket'
-            : category,
+        category: itemType === 'BASE' ? 'Bahan Dasar' : resolvedCategory,
         item_type: itemType,
         unit: unit.trim() || (itemType === 'BASE' ? 'gram' : 'pcs'),
         batch_yield: itemType === 'BASE' ? Math.max(1, Number(batchYield) || 1) : 1,
@@ -386,21 +458,43 @@ export default function ProductsPage() {
         await db.saveProductRecipes(targetId, cleaned);
       } else if (itemType === 'BUNDLE') {
         const seenChild = new Set();
-        const cleaned = [];
+        const cleanedBundles = [];
         for (const r of bundleRows) {
           const qty = Number(r.qty) || 0;
           if (!r.child_product_id || qty <= 0) continue;
+          if (r.child_product_id === targetId || wouldCreateCycle(targetId, r.child_product_id, bundles)) {
+            throw new Error('Tidak dapat memilih paket itu sendiri atau paket yang saling melingkar.');
+          }
           if (seenChild.has(r.child_product_id)) {
-            throw new Error('Varian di dalam paket tidak boleh duplikat.');
+            throw new Error('Item di dalam paket tidak boleh duplikat.');
           }
           seenChild.add(r.child_product_id);
-          cleaned.push({
+          cleanedBundles.push({
             bundle_product_id: targetId,
             child_product_id: r.child_product_id,
             qty,
           });
         }
-        await db.saveProductBundles(targetId, cleaned);
+        await db.saveProductBundles(targetId, cleanedBundles);
+
+        // Simpan juga bahan kemasan (Box, Stiker, dll) di product_recipes
+        const seenPack = new Set();
+        const cleanedPack = [];
+        for (const r of bundleExtraIngRows) {
+          const qty = Number(r.qty_required) || 0;
+          if (!r.ingredient_id || qty <= 0) continue;
+          if (seenPack.has(r.ingredient_id)) {
+            throw new Error('Bahan kemasan di dalam paket tidak boleh duplikat.');
+          }
+          seenPack.add(r.ingredient_id);
+          cleanedPack.push({
+            product_id: targetId,
+            ingredient_id: r.ingredient_id,
+            sub_product_id: null,
+            qty_required: qty,
+          });
+        }
+        await db.saveProductRecipes(targetId, cleanedPack);
       }
 
       showToast(
@@ -433,17 +527,22 @@ export default function ProductsPage() {
     return products.filter((p) => {
       const type = p.item_type || 'VARIANT';
       const matchType = typeFilter === 'ALL' || type === typeFilter;
+      const matchCat = categoryFilter === 'ALL' || p.category === categoryFilter;
       const matchSearch = !q || p.name.toLowerCase().includes(q);
-      return matchType && matchSearch;
+      return matchType && matchCat && matchSearch;
     });
-  }, [products, typeFilter, search]);
+  }, [products, typeFilter, categoryFilter, search]);
 
   const getCompositionText = (p) => {
     if (p.item_type === 'BUNDLE') {
       const ch = bundles.filter((b) => b.bundle_product_id === p.id);
-      return ch
-        .map((b) => `${formatNumber(b.qty)}x ${productsMap.get(b.child_product_id)?.name || 'Varian'}`)
+      const packRecs = recipes.filter((r) => r.product_id === p.id && r.ingredient_id);
+      const prodText = ch
+        .map((b) => `${formatNumber(b.qty)}x ${productsMap.get(b.child_product_id)?.name || 'Item'}`)
         .join(' + ');
+      if (packRecs.length === 0) return prodText || 'Paket kosong';
+      const packText = `${packRecs.length} kemasan`;
+      return prodText ? `${prodText} + ${packText}` : packText;
     }
     if (p.item_type === 'BASE') {
       const recs = recipes.filter((r) => r.product_id === p.id);
@@ -482,35 +581,56 @@ export default function ProductsPage() {
       </div>
 
       {/* Filters */}
-      <div className="boutique-card p-3.5 flex flex-col lg:flex-row gap-3">
-        <div className="relative flex-1">
-          <Search
-            className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
-            strokeWidth={1.75}
-          />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari adonan, varian, atau paket..."
-            className="boutique-input pl-10"
-          />
+      <div className="boutique-card p-3.5 space-y-3">
+        <div className="flex flex-col lg:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search
+              className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
+              strokeWidth={1.75}
+            />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari adonan, varian, atau paket..."
+              className="boutique-input pl-10"
+            />
+          </div>
+          <div className="segmented-tabs overflow-x-auto">
+            {[
+              { id: 'ALL', label: 'Semua' },
+              { id: 'BASE', label: 'Adonan Utama' },
+              { id: 'VARIANT', label: 'Menu Varian' },
+              { id: 'BUNDLE', label: 'Menu Paket' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setTypeFilter(t.id)}
+                className={`px-4 py-2 text-xs font-semibold whitespace-nowrap transition-all duration-200 ${
+                  typeFilter === t.id ? 'segmented-tab-active' : 'segmented-tab-idle'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="segmented-tabs overflow-x-auto">
-          {[
-            { id: 'ALL', label: 'Semua' },
-            { id: 'BASE', label: 'Adonan Utama' },
-            { id: 'VARIANT', label: 'Menu Varian' },
-            { id: 'BUNDLE', label: 'Menu Paket' },
-          ].map((t) => (
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1 shrink-0">
+            Kategori:
+          </span>
+          {['ALL', ...availableCategories].map((cat) => (
             <button
-              key={t.id}
-              onClick={() => setTypeFilter(t.id)}
-              className={`px-4 py-2 text-xs font-semibold whitespace-nowrap transition-all duration-200 ${
-                typeFilter === t.id ? 'segmented-tab-active' : 'segmented-tab-idle'
+              key={cat}
+              type="button"
+              onClick={() => setCategoryFilter(cat)}
+              className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap border transition-all ${
+                categoryFilter === cat
+                  ? 'bg-blue-600 dark:bg-sky-500 text-white dark:text-slate-950 border-transparent'
+                  : 'bg-[#F8FBFF] dark:bg-[#0B1120] text-slate-600 dark:text-slate-300 border-blue-100 dark:border-[#1E3A8A]'
               }`}
             >
-              {t.label}
+              {cat === 'ALL' ? 'Semua Kategori' : cat}
             </button>
           ))}
         </div>
@@ -927,16 +1047,38 @@ export default function ProductsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                    Kategori
+                    Kategori Menu
                   </label>
                   <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
+                    value={customCategoryMode ? '__NEW__' : category}
+                    onChange={(e) => {
+                      if (e.target.value === '__NEW__') {
+                        setCustomCategoryMode(true);
+                        setCustomCategoryInput('');
+                      } else {
+                        setCustomCategoryMode(false);
+                        setCategory(e.target.value);
+                      }
+                    }}
                     className="boutique-input"
                   >
-                    <option value="Makanan">Makanan</option>
-                    <option value="Minuman">Minuman</option>
+                    {availableCategories.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                    <option value="__NEW__">+ Kategori Baru...</option>
                   </select>
+                  {customCategoryMode && (
+                    <input
+                      type="text"
+                      required
+                      value={customCategoryInput}
+                      onChange={(e) => setCustomCategoryInput(e.target.value)}
+                      placeholder="Ketik nama kategori..."
+                      className="boutique-input mt-2 h-10 text-xs"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
@@ -1128,84 +1270,224 @@ export default function ProductsPage() {
             </div>
           )}
 
-          {/* FORM KHUSUS 3: BUNDLE (HANYA MENU VARIAN) */}
+          {/* FORM KHUSUS 3: BUNDLE (MENU VARIAN, NESTED PAKET & BAHAN KEMASAN) */}
           {itemType === 'BUNDLE' && (
-            <div className="space-y-3 pt-1">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 dark:text-sky-400">
-                  <Package className="w-4 h-4" strokeWidth={1.75} />
-                  Isi Paket (Hanya Menu Varian)
+            <div className="space-y-4 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    Kategori Menu
+                  </label>
+                  <select
+                    value={customCategoryMode ? '__NEW__' : category}
+                    onChange={(e) => {
+                      if (e.target.value === '__NEW__') {
+                        setCustomCategoryMode(true);
+                        setCustomCategoryInput('');
+                      } else {
+                        setCustomCategoryMode(false);
+                        setCategory(e.target.value);
+                      }
+                    }}
+                    className="boutique-input"
+                  >
+                    {availableCategories.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                    <option value="__NEW__">+ Kategori Baru...</option>
+                  </select>
+                  {customCategoryMode && (
+                    <input
+                      type="text"
+                      required
+                      value={customCategoryInput}
+                      onChange={(e) => setCustomCategoryInput(e.target.value)}
+                      placeholder="Ketik nama kategori..."
+                      className="boutique-input mt-2 h-10 text-xs"
+                    />
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const unused = variantProducts.find(
-                      (vp) => !bundleRows.some((r) => r.child_product_id === vp.id)
-                    );
-                    if (!unused) {
-                      showToast('Semua Menu Varian sudah ada di paket.', 'info');
-                      return;
-                    }
-                    setBundleRows((prev) => [
-                      ...prev,
-                      { child_product_id: unused.id, qty: '1' },
-                    ]);
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-sky-300 border border-indigo-100 dark:border-indigo-800 text-xs font-bold"
-                >
-                  <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
-                  Tambah Varian
-                </button>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    Satuan Paket
+                  </label>
+                  <input
+                    type="text"
+                    value={unit}
+                    onChange={(e) => setUnit(e.target.value)}
+                    placeholder="paket / box / hampers"
+                    className="boutique-input"
+                  />
+                </div>
               </div>
 
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                {bundleRows.map((row, idx) => {
-                  const child = productsMap.get(row.child_product_id);
-                  const subCost = (Number(row.qty) || 0) * getEffectiveHpp(child);
+              {/* Isi Menu Varian / Paket Lainnya */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 dark:text-sky-400">
+                    <Package className="w-4 h-4" strokeWidth={1.75} />
+                    Isi Menu (Varian / Paket Lainnya)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const unused = availableBundleChildren.find(
+                        (vp) => !bundleRows.some((r) => r.child_product_id === vp.id)
+                      );
+                      if (!unused) {
+                        showToast('Semua menu yang tersedia sudah ada di paket.', 'info');
+                        return;
+                      }
+                      setBundleRows((prev) => [
+                        ...prev,
+                        { child_product_id: unused.id, qty: '1' },
+                      ]);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-sky-300 border border-indigo-100 dark:border-indigo-800 text-xs font-bold"
+                  >
+                    <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    Tambah Menu
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {bundleRows.map((row, idx) => {
+                    const child = productsMap.get(row.child_product_id);
+                    const subCost = (Number(row.qty) || 0) * getEffectiveHpp(child);
+                    return (
+                      <div
+                        key={idx}
+                        className="flex items-center gap-2 p-2.5 rounded-xl border border-blue-100 dark:border-blue-900 bg-[#F8FBFF] dark:bg-[#0B1120]"
+                      >
+                        <select
+                          value={row.child_product_id}
+                          onChange={(e) =>
+                            setBundleRows((prev) =>
+                              prev.map((r, i) =>
+                                i === idx ? { ...r, child_product_id: e.target.value } : r
+                              )
+                            )
+                          }
+                          className="boutique-input h-10 flex-1 text-xs sm:text-sm"
+                        >
+                          {availableBundleChildren.map((vp) => (
+                            <option key={vp.id} value={vp.id}>
+                              [{vp.item_type === 'BUNDLE' ? 'Paket' : 'Varian'}] {vp.name} (HPP: {formatRp(getEffectiveHpp(vp))})
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          min="1"
+                          step="any"
+                          required
+                          value={row.qty}
+                          onChange={(e) =>
+                            setBundleRows((prev) =>
+                              prev.map((r, i) =>
+                                i === idx ? { ...r, qty: e.target.value } : r
+                              )
+                            )
+                          }
+                          className="boutique-input h-10 w-20 text-center font-bold tabular-nums"
+                        />
+                        <span className="text-xs font-bold w-24 text-right tabular-nums">
+                          {formatRp(subCost)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBundleRows((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1.5 text-slate-400 hover:text-rose-500"
+                        >
+                          <X className="w-4 h-4" strokeWidth={1.75} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Bahan Kemasan Paket (Box, Stiker, Tas, dll) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      Bahan Kemasan Paket (Box, Stiker, dll — Opsional)
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Otomatis ikut dipotong dari stok bahan saat paket terjual.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      ingredients[0] &&
+                      setBundleExtraIngRows((prev) => [
+                        ...prev,
+                        { ingredient_id: ingredients[0].id, qty_required: '1' },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-sky-300 border border-blue-100 dark:border-blue-800 text-xs font-bold shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    Tambah Kemasan
+                  </button>
+                </div>
+
+                {bundleExtraIngRows.map((row, idx) => {
+                  const ing = ingredientsMap.get(row.ingredient_id);
+                  const rowCost =
+                    (Number(row.qty_required) || 0) * (Number(ing?.cost_per_unit) || 0);
                   return (
                     <div
                       key={idx}
                       className="flex items-center gap-2 p-2.5 rounded-xl border border-blue-100 dark:border-blue-900 bg-[#F8FBFF] dark:bg-[#0B1120]"
                     >
                       <select
-                        value={row.child_product_id}
+                        value={row.ingredient_id}
                         onChange={(e) =>
-                          setBundleRows((prev) =>
+                          setBundleExtraIngRows((prev) =>
                             prev.map((r, i) =>
-                              i === idx ? { ...r, child_product_id: e.target.value } : r
+                              i === idx ? { ...r, ingredient_id: e.target.value } : r
                             )
                           )
                         }
                         className="boutique-input h-10 flex-1 text-xs sm:text-sm"
                       >
-                        {variantProducts.map((vp) => (
-                          <option key={vp.id} value={vp.id}>
-                            {vp.name} (HPP: {formatRp(getEffectiveHpp(vp))})
+                        {ingredients.map((i) => (
+                          <option key={i.id} value={i.id}>
+                            {i.name} ({formatRp(i.cost_per_unit, true)}/{i.unit})
                           </option>
                         ))}
                       </select>
                       <input
                         type="number"
-                        min="1"
                         step="any"
+                        min="0.01"
                         required
-                        value={row.qty}
+                        value={row.qty_required}
                         onChange={(e) =>
-                          setBundleRows((prev) =>
+                          setBundleExtraIngRows((prev) =>
                             prev.map((r, i) =>
-                              i === idx ? { ...r, qty: e.target.value } : r
+                              i === idx ? { ...r, qty_required: e.target.value } : r
                             )
                           )
                         }
-                        className="boutique-input h-10 w-20 text-center font-bold tabular-nums"
+                        placeholder="Qty"
+                        className="boutique-input h-10 w-24 text-xs sm:text-sm tabular-nums"
                       />
-                      <span className="text-xs font-bold w-24 text-right tabular-nums">
-                        {formatRp(subCost)}
+                      <span className="text-xs text-slate-400 w-9">{ing?.unit}</span>
+                      <span className="text-xs font-bold w-20 text-right tabular-nums">
+                        {formatRp(rowCost)}
                       </span>
                       <button
                         type="button"
                         onClick={() =>
-                          setBundleRows((prev) => prev.filter((_, i) => i !== idx))
+                          setBundleExtraIngRows((prev) => prev.filter((_, i) => i !== idx))
                         }
                         className="p-1.5 text-slate-400 hover:text-rose-500"
                       >
