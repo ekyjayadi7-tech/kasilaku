@@ -50,13 +50,16 @@ export default function OperationsPage() {
   const [expenses, setExpenses] = useState([]);
 
   // Tab 1: Produksi
-  const [prodMode, setProdMode] = useState('VARIANT'); // 'VARIANT' | 'BASE'
+  const [prodMode, setProdMode] = useState('VARIANT'); // 'VARIANT' | 'REPACK' | 'BASE'
+  const [prodCategoryFilter, setProdCategoryFilter] = useState('Semua');
   const [selectedBaseId, setSelectedBaseId] = useState('');
   const [baseBatchQty, setBaseBatchQty] = useState('1000');
   const [baseNotes, setBaseNotes] = useState('');
   const [variantGroupId, setVariantGroupId] = useState('');
   const [variantQtys, setVariantQtys] = useState({});
   const [multiNotes, setMultiNotes] = useState('');
+  const [wasteQty, setWasteQty] = useState('');
+  const [wasteNotes, setWasteNotes] = useState('');
 
   // Tab 2: Simulasi HPP (Adonan Utama + Bahan Tambahan Opsional + Overhead)
   const [simName, setSimName] = useState('');
@@ -181,6 +184,9 @@ export default function OperationsPage() {
         product_id: selectedBaseId,
         batch_qty: numericBaseQty,
         notes: baseNotes.trim(),
+        production_type: 'BASE',
+        waste_qty: Math.max(0, Number(wasteQty) || 0),
+        waste_notes: wasteNotes.trim(),
       });
       showToast(
         `Produksi ${formatNumber(res.batch_qty)} ${selectedBase?.unit || ''} "${
@@ -188,6 +194,8 @@ export default function OperationsPage() {
         }" selesai!`
       );
       setBaseNotes('');
+      setWasteQty('');
+      setWasteNotes('');
       await loadData();
     } catch (err) {
       showToast(err.message || 'Gagal memproses produksi adonan.', 'error');
@@ -196,16 +204,18 @@ export default function OperationsPage() {
     }
   };
 
-  // ---------- TAB 1B: PRODUKSI MULTI-VARIAN (VARIANT) ----------
+  // ---------- TAB 1B: PRODUKSI MULTI-VARIAN / REPACK ----------
   const groupBatchVariants = useMemo(
     () =>
-      products.filter(
-        (p) =>
-          p.item_type === 'VARIANT' &&
-          p.production_type === 'BATCH' &&
-          (!variantGroupId || p.parent_base_id === variantGroupId)
-      ),
-    [products, variantGroupId]
+      products.filter((p) => {
+        if (p.item_type !== 'VARIANT' || p.production_type !== 'BATCH') return false;
+        const matchCat =
+          prodCategoryFilter === 'Semua' || p.category === prodCategoryFilter;
+        if (!matchCat) return false;
+        if (prodMode === 'REPACK') return true;
+        return !variantGroupId || p.parent_base_id === variantGroupId;
+      }),
+    [products, variantGroupId, prodCategoryFilter, prodMode]
   );
 
   const groupDirectVariantsCount = useMemo(
@@ -287,17 +297,28 @@ export default function OperationsPage() {
     if (!multiCalc.allEnough) return;
     setBusy(true);
     try {
-      const payload = multiCalc.variantBreakdown.map((vb) => ({
+      const payload = multiCalc.variantBreakdown.map((vb, idx) => ({
         product_id: vb.product.id,
         qty: vb.qty,
+        production_type: prodMode === 'REPACK' ? 'REPACK' : 'VARIANT',
+        waste_qty: idx === 0 ? Math.max(0, Number(wasteQty) || 0) : 0,
+        waste_notes: idx === 0 ? wasteNotes.trim() : '',
       }));
       const results = await db.processMultiVariantProduction({
         variants: payload,
-        notes: multiNotes.trim() || 'Produksi Batch Varian',
+        production_type: prodMode === 'REPACK' ? 'REPACK' : 'VARIANT',
+        notes:
+          multiNotes.trim() ||
+          (prodMode === 'REPACK' ? 'Repack Snack' : 'Produksi Batch Varian'),
       });
       showToast(
         `Berhasil memproduksi ${results.length} varian sekaligus! Stok & Actual HPP diperbarui.`
       );
+      setVariantQtys({});
+      setMultiNotes('');
+      setWasteQty('');
+      setWasteNotes('');
+      await loadData();
       setVariantQtys({});
       setMultiNotes('');
       await loadData();
@@ -444,50 +465,83 @@ export default function OperationsPage() {
         </div>
       ) : mainTab === 'production' ? (
         <div className="space-y-5">
-          <div className="segmented-tabs">
-            <button
-              onClick={() => setProdMode('VARIANT')}
-              className={`flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold transition-all ${
-                prodMode === 'VARIANT' ? 'segmented-tab-active' : 'segmented-tab-idle'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />
-              Produksi Varian
-            </button>
-            <button
-              onClick={() => setProdMode('BASE')}
-              className={`flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold transition-all ${
-                prodMode === 'BASE' ? 'segmented-tab-active' : 'segmented-tab-idle'
-              }`}
-            >
-              <Factory className="w-3.5 h-3.5" strokeWidth={1.75} />
-              Produksi Adonan Utama
-            </button>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="segmented-tabs">
+              <button
+                onClick={() => setProdMode('VARIANT')}
+                className={`flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold transition-all ${
+                  prodMode === 'VARIANT' ? 'segmented-tab-active' : 'segmented-tab-idle'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />
+                Produksi Varian
+              </button>
+              <button
+                onClick={() => {
+                  setProdMode('REPACK');
+                  setProdCategoryFilter('Snack');
+                }}
+                className={`flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold transition-all ${
+                  prodMode === 'REPACK' ? 'segmented-tab-active' : 'segmented-tab-idle'
+                }`}
+              >
+                <Factory className="w-3.5 h-3.5" strokeWidth={1.75} />
+                Repack Snack
+              </button>
+              <button
+                onClick={() => setProdMode('BASE')}
+                className={`flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold transition-all ${
+                  prodMode === 'BASE' ? 'segmented-tab-active' : 'segmented-tab-idle'
+                }`}
+              >
+                <Factory className="w-3.5 h-3.5" strokeWidth={1.75} />
+                Adonan Utama
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {['Semua', 'Makanan', 'Kue', 'Minuman', 'Snack'].map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setProdCategoryFilter(cat)}
+                  className={`px-3 py-1 rounded-full text-xs font-semibold border transition-all ${
+                    prodCategoryFilter === cat
+                      ? 'bg-blue-600 dark:bg-sky-500 text-white dark:text-slate-950 border-transparent'
+                      : 'bg-white dark:bg-[#131C31] text-slate-600 dark:text-slate-300 border-blue-100 dark:border-[#1E3A8A]'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
             <div className="lg:col-span-2 boutique-card p-5 self-start">
-              {prodMode === 'VARIANT' ? (
+              {prodMode === 'VARIANT' || prodMode === 'REPACK' ? (
                 <form onSubmit={handleProduceMultiVariant} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                      Pilih Adonan Utama (BASE)
-                    </label>
-                    <select
-                      value={variantGroupId}
-                      onChange={(e) => {
-                        setVariantGroupId(e.target.value);
-                        setVariantQtys({});
-                      }}
-                      className="boutique-input font-semibold"
-                    >
-                      {baseProducts.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name} (Stok: {formatNumber(b.current_stock)} {b.unit})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  {prodMode === 'VARIANT' && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                        Pilih Adonan Utama (BASE)
+                      </label>
+                      <select
+                        value={variantGroupId}
+                        onChange={(e) => {
+                          setVariantGroupId(e.target.value);
+                          setVariantQtys({});
+                        }}
+                        className="boutique-input font-semibold"
+                      >
+                        {baseProducts.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name} (Stok: {formatNumber(b.current_stock)} {b.unit})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
                   <div className="space-y-2">
                     <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
@@ -534,6 +588,35 @@ export default function OperationsPage() {
                     )}
                   </div>
 
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                        Susut / Waste Qty (Opsional)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={wasteQty}
+                        onChange={(e) => setWasteQty(e.target.value)}
+                        placeholder="0"
+                        className="boutique-input h-10 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                        Catatan Susut / Remahan
+                      </label>
+                      <input
+                        type="text"
+                        value={wasteNotes}
+                        onChange={(e) => setWasteNotes(e.target.value)}
+                        placeholder="Misal: 48 pouch dari 50"
+                        className="boutique-input h-10 text-xs"
+                      />
+                    </div>
+                  </div>
+
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                       Catatan Batch (Opsional)
@@ -542,7 +625,11 @@ export default function OperationsPage() {
                       type="text"
                       value={multiNotes}
                       onChange={(e) => setMultiNotes(e.target.value)}
-                      placeholder="Misal: Produksi cookies pagi"
+                      placeholder={
+                        prodMode === 'REPACK'
+                          ? 'Misal: Repack 1 bal 5 kg'
+                          : 'Misal: Produksi cookies pagi'
+                      }
                       className="boutique-input"
                     />
                   </div>
@@ -711,12 +798,34 @@ export default function OperationsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-blue-50 dark:divide-slate-800 tabular-nums">
-                    {productions.map((prod) => (
+                    {productions
+                      .filter(
+                        (prod) =>
+                          prodCategoryFilter === 'Semua' ||
+                          (prod.category || productsMap.get(prod.product_id)?.category) ===
+                            prodCategoryFilter
+                      )
+                      .map((prod) => (
                       <tr key={prod.id}>
                         <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap">
                           {formatDateTimeWita(prod.created_at)}
                         </td>
-                        <td className="py-3 px-4 font-bold">{prod.products?.name || '-'}</td>
+                        <td className="py-3 px-4">
+                          <p className="font-bold">{prod.products?.name || '-'}</p>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                            {prod.production_type && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-300">
+                                {prod.production_type}
+                              </span>
+                            )}
+                            {Number(prod.waste_qty) > 0 && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300">
+                                Susut: {formatNumber(prod.waste_qty)}
+                                {prod.waste_notes ? ` (${prod.waste_notes})` : ''}
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-3 px-4 text-right font-bold text-blue-600 dark:text-sky-400">
                           +{formatNumber(prod.batch_qty)} {prod.products?.unit || ''}
                         </td>

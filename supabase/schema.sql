@@ -33,6 +33,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_profiles_username
 CREATE TABLE IF NOT EXISTS public.ingredients (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL,
+  category text NOT NULL DEFAULT 'Makanan',
   unit text NOT NULL DEFAULT 'gram',
   purchase_unit text DEFAULT '',
   purchase_conversion numeric(14, 4) NOT NULL DEFAULT 1 CHECK (purchase_conversion > 0),
@@ -43,6 +44,7 @@ CREATE TABLE IF NOT EXISTS public.ingredients (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.ingredients ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT 'Makanan';
 ALTER TABLE public.ingredients ADD COLUMN IF NOT EXISTS purchase_unit text DEFAULT '';
 ALTER TABLE public.ingredients ADD COLUMN IF NOT EXISTS purchase_conversion numeric(14, 4) NOT NULL DEFAULT 1;
 ALTER TABLE public.ingredients ADD COLUMN IF NOT EXISTS conversion_factor numeric(14, 4) NOT NULL DEFAULT 1;
@@ -174,13 +176,22 @@ CREATE TABLE IF NOT EXISTS public.hpp_simulations (
 CREATE TABLE IF NOT EXISTS public.productions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   product_id uuid NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  category text DEFAULT '',
+  production_type text DEFAULT 'VARIANT',
   batch_qty numeric(14, 4) NOT NULL CHECK (batch_qty > 0),
   total_cost numeric(14, 2) NOT NULL DEFAULT 0 CHECK (total_cost >= 0),
   hpp_per_unit numeric(14, 2) NOT NULL DEFAULT 0 CHECK (hpp_per_unit >= 0),
+  waste_qty numeric(14, 4) NOT NULL DEFAULT 0 CHECK (waste_qty >= 0),
+  waste_notes text DEFAULT '',
   notes text DEFAULT '',
   created_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.productions ADD COLUMN IF NOT EXISTS category text DEFAULT '';
+ALTER TABLE public.productions ADD COLUMN IF NOT EXISTS production_type text DEFAULT 'VARIANT';
+ALTER TABLE public.productions ADD COLUMN IF NOT EXISTS waste_qty numeric(14, 4) NOT NULL DEFAULT 0;
+ALTER TABLE public.productions ADD COLUMN IF NOT EXISTS waste_notes text DEFAULT '';
 
 -- 1.10 Daily Invoice Counters, Orders & Order Items
 CREATE TABLE IF NOT EXISTS public.daily_invoice_counters (
@@ -560,11 +571,14 @@ BEGIN
 END;
 $$;
 
--- Produksi Batch Tunggal (memperhitungkan batch_yield untuk BASE)
+-- Produksi Batch Tunggal (memperhitungkan batch_yield untuk BASE serta waste_qty / REPACK)
 CREATE OR REPLACE FUNCTION public.process_batch_production(
   p_product_id uuid,
   p_batch_qty numeric,
-  p_notes text DEFAULT ''
+  p_notes text DEFAULT '',
+  p_production_type text DEFAULT NULL,
+  p_waste_qty numeric DEFAULT 0,
+  p_waste_notes text DEFAULT ''
 )
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
@@ -643,9 +657,20 @@ BEGIN
   SET current_stock = current_stock + p_batch_qty, actual_hpp = v_new_actual_hpp, updated_at = now()
   WHERE id = p_product_id;
 
-  INSERT INTO public.productions (product_id, batch_qty, total_cost, hpp_per_unit, notes, created_by)
-  VALUES (p_product_id, p_batch_qty, v_total_cost, v_hpp_per_unit, COALESCE(p_notes, ''), v_user_id)
-  RETURNING id INTO v_production_id;
+  INSERT INTO public.productions (
+    product_id, category, production_type, batch_qty, total_cost, hpp_per_unit, waste_qty, waste_notes, notes, created_by
+  ) VALUES (
+    p_product_id,
+    COALESCE(v_product.category, ''),
+    COALESCE(NULLIF(trim(p_production_type), ''), v_product.item_type, 'VARIANT'),
+    p_batch_qty,
+    v_total_cost,
+    v_hpp_per_unit,
+    GREATEST(0, COALESCE(p_waste_qty, 0)),
+    COALESCE(trim(p_waste_notes), ''),
+    COALESCE(p_notes, ''),
+    v_user_id
+  ) RETURNING id INTO v_production_id;
 
   PERFORM public.recalculate_all_estimated_hpp();
 
@@ -664,7 +689,8 @@ $$;
 
 CREATE OR REPLACE FUNCTION public.process_multi_variant_production(
   p_variants jsonb,
-  p_notes text DEFAULT ''
+  p_notes text DEFAULT '',
+  p_production_type text DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
@@ -682,7 +708,14 @@ BEGIN
   FOR v_item IN SELECT value FROM jsonb_array_elements(p_variants) AS t(value)
   LOOP
     IF COALESCE((v_item->>'qty')::numeric, 0) > 0 THEN
-      v_res := public.process_batch_production((v_item->>'product_id')::uuid, (v_item->>'qty')::numeric, p_notes);
+      v_res := public.process_batch_production(
+        (v_item->>'product_id')::uuid,
+        (v_item->>'qty')::numeric,
+        p_notes,
+        COALESCE(NULLIF(v_item->>'production_type', ''), p_production_type),
+        COALESCE((v_item->>'waste_qty')::numeric, 0),
+        COALESCE(v_item->>'waste_notes', '')
+      );
       v_results := v_results || v_res;
     END IF;
   END LOOP;

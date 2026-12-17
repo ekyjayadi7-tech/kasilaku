@@ -17,7 +17,7 @@ import { formatNumber, formatRp } from '../utils/format';
 import { calcMarginPercent, getEffectiveHpp } from '../utils/stock';
 import Modal from '../components/Modal';
 
-const DEFAULT_CATEGORIES = ['Kue', 'Makanan', 'Minuman', 'Kemasan / Paket'];
+const DEFAULT_CATEGORIES = ['Kue', 'Makanan', 'Minuman', 'Snack', 'Kemasan / Paket'];
 
 function wouldCreateCycle(parentId, candidateId, allBundles) {
   if (!parentId) return false;
@@ -986,7 +986,7 @@ export default function ProductsPage() {
                       >
                         {ingredients.map((i) => (
                           <option key={i.id} value={i.id}>
-                            {i.name} ({formatRp(i.cost_per_unit, true)}/{i.unit})
+                            [{i.category || 'Umum'}] {i.name} ({formatRp(i.cost_per_unit, true)}/{i.unit})
                           </option>
                         ))}
                       </select>
@@ -1194,7 +1194,7 @@ export default function ProductsPage() {
                       >
                         {ingredients.map((i) => (
                           <option key={i.id} value={i.id}>
-                            {i.name} ({formatRp(i.cost_per_unit, true)}/{i.unit})
+                            [{i.category || 'Umum'}] {i.name} ({formatRp(i.cost_per_unit, true)}/{i.unit})
                           </option>
                         ))}
                       </select>
@@ -1460,7 +1460,7 @@ export default function ProductsPage() {
                       >
                         {ingredients.map((i) => (
                           <option key={i.id} value={i.id}>
-                            {i.name} ({formatRp(i.cost_per_unit, true)}/{i.unit})
+                            [{i.category || 'Umum'}] {i.name} ({formatRp(i.cost_per_unit, true)}/{i.unit})
                           </option>
                         ))}
                       </select>

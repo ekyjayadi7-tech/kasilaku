@@ -27,7 +27,8 @@ import {
 import Modal from '../components/Modal';
 
 const UNITS = ['gram', 'ml', 'pcs', 'butir', 'lembar', 'kg', 'liter', 'buah', 'sachet'];
-const PURCHASE_UNIT_PRESETS = ['Bungkus', 'Botol', 'Dus', 'Sak', 'Karung', 'Krat', 'Renteng', 'Pack'];
+const PURCHASE_UNIT_PRESETS = ['Bungkus', 'Botol', 'Dus', 'Sak', 'Bal', 'Karung', 'Krat', 'Renteng', 'Pack', 'pcs'];
+const ING_CATEGORIES = ['Makanan', 'Minuman', 'Snack', 'Kemasan / Umum'];
 
 const MOVEMENT_BADGE = {
   IN: {
@@ -64,12 +65,14 @@ export default function MaterialsPage() {
   const [saving, setSaving] = useState(false);
 
   const [search, setSearch] = useState('');
+  const [ingCategoryFilter, setIngCategoryFilter] = useState('Semua');
   const [showMovementsModal, setShowMovementsModal] = useState(false);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingIng, setEditingIng] = useState(null);
   const [ingForm, setIngForm] = useState({
     name: '',
+    category: 'Makanan',
     unit: 'gram',
     purchase_unit: '',
     purchase_conversion: '1',
@@ -97,6 +100,7 @@ export default function MaterialsPage() {
   const [quickIngSaving, setQuickIngSaving] = useState(false);
   const [quickIngForm, setQuickIngForm] = useState({
     name: '',
+    category: 'Makanan',
     unit: 'gram',
     min_stock: '0',
   });
@@ -132,6 +136,7 @@ export default function MaterialsPage() {
     setEditingIng(null);
     setIngForm({
       name: '',
+      category: ingCategoryFilter !== 'Semua' ? ingCategoryFilter : 'Makanan',
       unit: 'gram',
       purchase_unit: '',
       purchase_conversion: '1',
@@ -147,6 +152,7 @@ export default function MaterialsPage() {
     const conv = ing.conversion_factor || ing.purchase_conversion || 1;
     setIngForm({
       name: ing.name,
+      category: ing.category || 'Makanan',
       unit: ing.unit,
       purchase_unit: ing.purchase_unit || '',
       purchase_conversion: String(conv),
@@ -164,10 +170,11 @@ export default function MaterialsPage() {
     try {
       const cleanPurchaseUnit = ingForm.purchase_unit.trim();
       const convVal = cleanPurchaseUnit
-        ? Math.max(1, Number(ingForm.purchase_conversion) || 1)
+        ? Math.max(0.0001, Number(ingForm.purchase_conversion) || 1)
         : 1;
       const payload = {
         name: ingForm.name.trim(),
+        category: ingForm.category || 'Makanan',
         unit: ingForm.unit.trim() || 'gram',
         purchase_unit: cleanPurchaseUnit,
         purchase_conversion: convVal,
@@ -235,7 +242,7 @@ export default function MaterialsPage() {
     setPurchaseNotes('');
     setQuickIngOpen(false);
     setQuickIngRowIdx(null);
-    setQuickIngForm({ name: '', unit: 'gram', min_stock: '0' });
+    setQuickIngForm({ name: '', category: 'Makanan', unit: 'gram', min_stock: '0' });
     const firstIng = ingredients[0];
     const firstConv = Number(firstIng?.conversion_factor || firstIng?.purchase_conversion || 1);
     const hasPack = Boolean(firstIng?.purchase_unit && firstConv > 1);
@@ -249,7 +256,7 @@ export default function MaterialsPage() {
 
   const openQuickIngredientForm = (rowIdx = null) => {
     setQuickIngRowIdx(rowIdx);
-    setQuickIngForm({ name: '', unit: 'gram', min_stock: '0' });
+    setQuickIngForm({ name: '', category: 'Makanan', unit: 'gram', min_stock: '0' });
     setQuickIngOpen(true);
   };
 
@@ -262,6 +269,7 @@ export default function MaterialsPage() {
     try {
       const saved = await db.saveIngredient({
         name: quickIngForm.name.trim(),
+        category: quickIngForm.category || 'Makanan',
         unit: quickIngForm.unit,
         current_stock: 0,
         min_stock: Math.max(0, Number(quickIngForm.min_stock) || 0),
@@ -368,16 +376,31 @@ export default function MaterialsPage() {
 
   const filteredIngredients = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return ingredients.filter((i) => !q || i.name.toLowerCase().includes(q));
-  }, [ingredients, search]);
+    return ingredients.filter((i) => {
+      const cat = i.category || 'Makanan';
+      const matchCat = ingCategoryFilter === 'Semua' || cat === ingCategoryFilter;
+      const matchQ = !q || i.name.toLowerCase().includes(q);
+      return matchCat && matchQ;
+    });
+  }, [ingredients, ingCategoryFilter, search]);
+
+  const assetByCategory = useMemo(() => {
+    const map = new Map(ING_CATEGORIES.map((c) => [c, 0]));
+    for (const i of ingredients) {
+      const cat = i.category || 'Makanan';
+      const val = Number(i.current_stock || 0) * Number(i.cost_per_unit || 0);
+      map.set(cat, (map.get(cat) || 0) + val);
+    }
+    return map;
+  }, [ingredients]);
 
   const totalAssetValue = useMemo(
     () =>
-      ingredients.reduce(
+      filteredIngredients.reduce(
         (sum, i) => sum + Number(i.current_stock || 0) * Number(i.cost_per_unit || 0),
         0
       ),
-    [ingredients]
+    [filteredIngredients]
   );
 
   return (
@@ -438,7 +461,9 @@ export default function MaterialsPage() {
         </div>
 
         <div className="boutique-card px-4 py-2.5 rounded-full text-xs sm:text-sm tabular-nums">
-          <span className="text-slate-500 dark:text-slate-400">Nilai Aset Gudang: </span>
+          <span className="text-slate-500 dark:text-slate-400">
+            Nilai Aset {ingCategoryFilter === 'Semua' ? 'Gudang' : ingCategoryFilter}:{' '}
+          </span>
           <strong className="text-blue-600 dark:text-sky-300">
             {formatRp(totalAssetValue)}
           </strong>
@@ -447,30 +472,49 @@ export default function MaterialsPage() {
 
       {activeTab === 'stock' ? (
         <>
-          <div className="boutique-card p-3.5 flex gap-2.5">
-            <div className="relative flex-1">
-              <Search
-                className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
-                strokeWidth={1.75}
-              />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari nama bahan baku..."
-                className="boutique-input pl-10"
-              />
+          <div className="boutique-card p-3.5 space-y-3">
+            <div className="flex gap-2.5">
+              <div className="relative flex-1">
+                <Search
+                  className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
+                  strokeWidth={1.75}
+                />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Cari nama bahan baku..."
+                  className="boutique-input pl-10"
+                />
+              </div>
+              <button
+                onClick={loadData}
+                className="boutique-btn-secondary px-3.5"
+                title="Refresh"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`}
+                  strokeWidth={1.75}
+                />
+              </button>
             </div>
-            <button
-              onClick={loadData}
-              className="boutique-btn-secondary px-3.5"
-              title="Refresh"
-            >
-              <RefreshCw
-                className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`}
-                strokeWidth={1.75}
-              />
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {['Semua', ...ING_CATEGORIES].map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setIngCategoryFilter(cat)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all tabular-nums ${
+                    ingCategoryFilter === cat
+                      ? 'bg-blue-600 dark:bg-sky-500 text-white dark:text-slate-950 border-transparent'
+                      : 'bg-[#F8FBFF] dark:bg-[#0B1120] text-slate-600 dark:text-slate-300 border-blue-100 dark:border-[#1E3A8A]'
+                  }`}
+                >
+                  {cat}
+                  {cat !== 'Semua' && ` (${formatRp(assetByCategory.get(cat) || 0)})`}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="boutique-card overflow-hidden">
@@ -668,18 +712,36 @@ export default function MaterialsPage() {
         title={editingIng ? 'Edit Bahan Baku' : 'Tambah Bahan Baku Baru'}
       >
         <form onSubmit={handleSaveIngredient} className="space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-              Nama Bahan Baku
-            </label>
-            <input
-              type="text"
-              required
-              value={ingForm.name}
-              onChange={(e) => setIngForm({ ...ingForm, name: e.target.value })}
-              placeholder="Contoh: Biji Kopi, Susu UHT"
-              className="boutique-input"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                Nama Bahan Baku
+              </label>
+              <input
+                type="text"
+                required
+                value={ingForm.name}
+                onChange={(e) => setIngForm({ ...ingForm, name: e.target.value })}
+                placeholder="Contoh: Biji Kopi, Susu UHT"
+                className="boutique-input"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                Kategori Bahan
+              </label>
+              <select
+                value={ingForm.category}
+                onChange={(e) => setIngForm({ ...ingForm, category: e.target.value })}
+                className="boutique-input"
+              >
+                {ING_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -788,7 +850,7 @@ export default function MaterialsPage() {
                 <input
                   type="number"
                   step="any"
-                  min="1"
+                  min="0.0001"
                   disabled={!ingForm.purchase_unit.trim()}
                   value={ingForm.purchase_conversion}
                   onChange={(e) =>
@@ -991,7 +1053,7 @@ export default function MaterialsPage() {
                     Tutup
                   </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                       Nama Bahan
@@ -1005,6 +1067,24 @@ export default function MaterialsPage() {
                       placeholder="Contoh: Susu Oat"
                       className="boutique-input h-10 text-xs sm:text-sm"
                     />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Kategori
+                    </label>
+                    <select
+                      value={quickIngForm.category}
+                      onChange={(e) =>
+                        setQuickIngForm((f) => ({ ...f, category: e.target.value }))
+                      }
+                      className="boutique-input h-10 text-xs sm:text-sm"
+                    >
+                      {ING_CATEGORIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">

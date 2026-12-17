@@ -1349,25 +1349,36 @@ export const db = {
       }));
   },
 
-  async processBatchProduction({ product_id, batch_qty, notes = '' }) {
+  async processBatchProduction({
+    product_id,
+    batch_qty,
+    notes = '',
+    production_type = null,
+    waste_qty = 0,
+    waste_notes = '',
+  }) {
     if (isCloudMode) {
       const { data, error } = await supabase.rpc('process_batch_production', {
         p_product_id: product_id,
         p_batch_qty: batch_qty,
         p_notes: notes,
+        p_production_type: production_type,
+        p_waste_qty: waste_qty,
+        p_waste_notes: waste_notes,
       });
       if (error) throw error;
       return data;
     }
 
     const res = await this.processMultiVariantProduction({
-      variants: [{ product_id, qty: batch_qty }],
+      variants: [{ product_id, qty: batch_qty, production_type, waste_qty, waste_notes }],
       notes,
+      production_type,
     });
     return res[0];
   },
 
-  async processMultiVariantProduction({ variants = [], notes = '' }) {
+  async processMultiVariantProduction({ variants = [], notes = '', production_type = null }) {
     const activeVariants = variants.filter((v) => Number(v.qty) > 0);
     if (activeVariants.length === 0) {
       throw new Error('Masukkan jumlah produksi minimal untuk 1 item.');
@@ -1377,6 +1388,7 @@ export const db = {
       const { data, error } = await supabase.rpc('process_multi_variant_production', {
         p_variants: activeVariants,
         p_notes: notes,
+        p_production_type: production_type,
       });
       if (error) throw error;
       return data;
@@ -1504,9 +1516,13 @@ export const db = {
       const productionRecord = {
         id: generateUuid(),
         product_id: prod.id,
+        category: prod.category || '',
+        production_type: v.production_type || production_type || prod.item_type || 'VARIANT',
         batch_qty: batchQty,
         total_cost: totalCost,
         hpp_per_unit: hppPerUnit,
+        waste_qty: Math.max(0, Number(v.waste_qty) || 0),
+        waste_notes: (v.waste_notes || '').trim(),
         notes: notes.trim(),
         created_at: nowIso,
       };

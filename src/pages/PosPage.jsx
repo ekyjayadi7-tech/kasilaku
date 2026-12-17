@@ -41,6 +41,14 @@ function getCategoryStyle(category) {
       Icon: Coffee,
     };
   }
+  if (category === 'Snack') {
+    return {
+      pill: 'bg-amber-50 text-amber-700 border-amber-100 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900/50',
+      thumb: 'from-amber-50 to-orange-50/60 dark:from-amber-950/30 dark:to-slate-800',
+      iconColor: 'text-amber-300 dark:text-amber-400/70',
+      Icon: Cookie,
+    };
+  }
   if (category === 'Paket' || category === 'Kemasan / Paket') {
     return {
       pill: 'bg-indigo-50 text-indigo-600 border-indigo-100 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-900/50',
