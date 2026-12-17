@@ -14,10 +14,11 @@ export function formatRp(value, withDecimals = false) {
 }
 
 /**
- * Format angka biasa dengan pemisah ribuan Indonesia
+ * Format angka biasa dengan pemisah ribuan Indonesia (default bulat tanpa desimal untuk stok & qty)
  */
-export function formatNumber(value, maxDecimals = 2) {
-  const num = Number(value) || 0;
+export function formatNumber(value, maxDecimals = 0) {
+  const raw = Number(value) || 0;
+  const num = maxDecimals === 0 ? Math.round(raw) : raw;
   return new Intl.NumberFormat('id-ID', {
     minimumFractionDigits: 0,
     maximumFractionDigits: maxDecimals,

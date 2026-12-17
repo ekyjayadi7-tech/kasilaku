@@ -772,19 +772,24 @@ export const db = {
   },
 
   async createIngredient(payload) {
+    const cleanPayload = {
+      ...payload,
+      current_stock: Math.round(Math.max(0, Number(payload.current_stock) || 0)),
+      min_stock: Math.round(Math.max(0, Number(payload.min_stock) || 0)),
+    };
     if (isCloudMode) {
       const { data, error } = await supabase
         .from('ingredients')
-        .insert(payload)
+        .insert(cleanPayload)
         .select()
         .single();
       if (error) throw error;
-      if (Number(payload.current_stock) > 0 && data) {
+      if (cleanPayload.current_stock > 0 && data) {
         await supabase.from('stock_movements').insert({
           ingredient_id: data.id,
           type: 'IN',
-          qty: Number(payload.current_stock),
-          unit_cost: Number(payload.cost_per_unit) || 0,
+          qty: cleanPayload.current_stock,
+          unit_cost: Number(cleanPayload.cost_per_unit) || 0,
           notes: 'Stok awal bahan baku',
         });
       }
@@ -795,11 +800,15 @@ export const db = {
     const nowIso = new Date().toISOString();
     const newIng = {
       id: generateUuid(),
-      name: payload.name,
-      unit: payload.unit || 'gram',
-      current_stock: Number(payload.current_stock) || 0,
-      min_stock: Number(payload.min_stock) || 0,
-      cost_per_unit: Number(payload.cost_per_unit) || 0,
+      name: cleanPayload.name,
+      category: cleanPayload.category || 'Makanan',
+      unit: cleanPayload.unit || 'gram',
+      purchase_unit: cleanPayload.purchase_unit || '',
+      purchase_conversion: Number(cleanPayload.purchase_conversion) || 1,
+      conversion_factor: Number(cleanPayload.conversion_factor || cleanPayload.purchase_conversion) || 1,
+      current_stock: cleanPayload.current_stock,
+      min_stock: cleanPayload.min_stock,
+      cost_per_unit: Number(cleanPayload.cost_per_unit) || 0,
       updated_at: nowIso,
     };
     local.ingredients.push(newIng);
@@ -851,11 +860,12 @@ export const db = {
   },
 
   async adjustIngredientStock({ ingredient_id, type, qty, notes }) {
+    const roundedQty = Math.round(Number(qty) || 0);
     if (isCloudMode) {
       const { data, error } = await supabase.rpc('adjust_ingredient_stock', {
         p_ingredient_id: ingredient_id,
         p_type: type,
-        p_qty: qty,
+        p_qty: roundedQty,
         p_notes: notes,
       });
       if (error) throw error;
@@ -871,14 +881,14 @@ export const db = {
     let movQty = 0;
 
     if (type === 'WASTE') {
-      if (qty <= 0) throw new Error('Jumlah waste harus lebih dari 0.');
-      if (oldStock < qty) throw new Error(`Stok "${ing.name}" tidak mencukupi.`);
-      newStock = oldStock - qty;
-      movQty = qty;
+      if (roundedQty <= 0) throw new Error('Jumlah waste harus lebih dari 0.');
+      if (oldStock < roundedQty) throw new Error(`Stok "${ing.name}" tidak mencukupi.`);
+      newStock = Math.round(oldStock - roundedQty);
+      movQty = roundedQty;
     } else {
-      if (qty < 0) throw new Error('Stok fisik opname tidak boleh negatif.');
-      newStock = qty;
-      movQty = qty - oldStock;
+      if (roundedQty < 0) throw new Error('Stok fisik opname tidak boleh negatif.');
+      newStock = roundedQty;
+      movQty = Math.round(roundedQty - oldStock);
     }
 
     ing.current_stock = newStock;
@@ -894,7 +904,7 @@ export const db = {
         notes ||
         (type === 'WASTE'
           ? 'Bahan rusak / waste'
-          : `Stock Opname (${oldStock} -> ${newStock})`),
+          : `Stock Opname (${Math.round(oldStock)} -> ${newStock})`),
       created_at: new Date().toISOString(),
     });
 
@@ -902,11 +912,52 @@ export const db = {
     return { ingredient_id, new_stock: newStock };
   },
 
+  async adjustProductStock({ product_id, qty, notes = '' }) {
+    const roundedQty = Math.round(Number(qty) || 0);
+    if (isCloudMode) {
+      const { data, error } = await supabase.rpc('adjust_product_stock', {
+        p_product_id: product_id,
+        p_qty: roundedQty,
+        p_notes: notes,
+      });
+      if (error) throw error;
+      return data;
+    }
+
+    const local = readLocalDb();
+    const prod = local.products.find((p) => p.id === product_id);
+    if (!prod) throw new Error('Produk tidak ditemukan.');
+    if (roundedQty < 0) throw new Error('Stok fisik tidak boleh negatif.');
+
+    const oldStock = Number(prod.current_stock) || 0;
+    const movQty = Math.round(roundedQty - oldStock);
+    const hpp =
+      Number(prod.actual_hpp) > 0
+        ? Number(prod.actual_hpp)
+        : Number(prod.estimated_hpp) || 0;
+
+    prod.current_stock = roundedQty;
+    prod.updated_at = new Date().toISOString();
+
+    local.stock_movements.unshift({
+      id: generateUuid(),
+      product_id,
+      type: 'ADJUSTMENT',
+      qty: movQty,
+      unit_cost: hpp,
+      notes: notes || `Opname produk (${Math.round(oldStock)} -> ${roundedQty})`,
+      created_at: new Date().toISOString(),
+    });
+
+    writeLocalDb(local);
+    return { product_id, new_stock: roundedQty };
+  },
+
   async getStockMovements(limit = 200) {
     if (isCloudMode) {
       const { data, error } = await supabase
         .from('stock_movements')
-        .select('*, ingredients(name, unit)')
+        .select('*, ingredients(name, unit), products(name, unit)')
         .order('created_at', { ascending: false })
         .limit(limit);
       if (error) throw error;
@@ -914,6 +965,7 @@ export const db = {
     }
     const local = readLocalDb();
     const ingMap = new Map(local.ingredients.map((i) => [i.id, i]));
+    const prodMap = new Map(local.products.map((p) => [p.id, p]));
     return [...local.stock_movements]
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
       .slice(0, limit)
@@ -923,6 +975,12 @@ export const db = {
           ? {
               name: ingMap.get(m.ingredient_id).name,
               unit: ingMap.get(m.ingredient_id).unit,
+            }
+          : null,
+        products: prodMap.has(m.product_id)
+          ? {
+              name: prodMap.get(m.product_id).name,
+              unit: prodMap.get(m.product_id).unit,
             }
           : null,
       }));
@@ -1008,13 +1066,13 @@ export const db = {
 
     for (const item of items) {
       const ing = ingMap.get(item.ingredient_id);
-      const qty = Number(item.qty);
+      const qty = Math.round(Number(item.qty) || 0);
       const totalCost = Number(item.total_cost);
       const unitCost = Math.round((totalCost / qty) * 10000) / 10000;
 
       const oldStock = Number(ing.current_stock) || 0;
       const oldCost = Number(ing.cost_per_unit) || 0;
-      const newStock = oldStock + qty;
+      const newStock = Math.round(oldStock + qty);
       const newAvgCost =
         oldStock > 0
           ? Math.round(((oldStock * oldCost + totalCost) / newStock) * 10000) / 10000
@@ -1471,10 +1529,10 @@ export const db = {
 
       let totalCost = 0;
       for (const r of recs) {
-        const needed = Math.round(Number(r.qty_required) * multiplier * 10000) / 10000;
+        const needed = Math.round(Number(r.qty_required) * multiplier);
         if (r.ingredient_id) {
           const ing = ingMap.get(r.ingredient_id);
-          ing.current_stock = Number(ing.current_stock) - needed;
+          ing.current_stock = Math.round(Math.max(0, Number(ing.current_stock) - needed));
           ing.updated_at = nowIso;
 
           local.stock_movements.unshift({
@@ -1489,7 +1547,7 @@ export const db = {
           totalCost += Math.round(needed * Number(ing.cost_per_unit) * 100) / 100;
         } else if (r.sub_product_id) {
           const sub = prodMap.get(r.sub_product_id);
-          sub.current_stock = Number(sub.current_stock) - needed;
+          sub.current_stock = Math.round(Math.max(0, Number(sub.current_stock) - needed));
           sub.updated_at = nowIso;
           const subHpp =
             Number(sub.actual_hpp) > 0
@@ -1509,7 +1567,7 @@ export const db = {
             ) / 10000
           : hppPerUnit;
 
-      prod.current_stock = prevStock + batchQty;
+      prod.current_stock = Math.round(prevStock + batchQty);
       prod.actual_hpp = newActualHpp;
       prod.updated_at = nowIso;
 
@@ -1743,13 +1801,13 @@ export const db = {
 
     for (const [prodId, deducted] of prodStockDeduct.entries()) {
       const p = prodMap.get(prodId);
-      p.current_stock = Number(p.current_stock) - deducted;
+      p.current_stock = Math.round(Math.max(0, Number(p.current_stock) - deducted));
       p.updated_at = nowIso;
     }
 
     for (const [ingId, deducted] of ingStockDeduct.entries()) {
       const ing = ingMap.get(ingId);
-      ing.current_stock = Number(ing.current_stock) - deducted;
+      ing.current_stock = Math.round(Math.max(0, Number(ing.current_stock) - deducted));
       ing.updated_at = nowIso;
     }
 

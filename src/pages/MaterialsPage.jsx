@@ -13,6 +13,7 @@ import {
   Loader2,
   AlertTriangle,
   RefreshCw,
+  Package,
 } from 'lucide-react';
 import { db } from '../services/db';
 import { useAuth } from '../contexts/AuthContext';
@@ -24,11 +25,13 @@ import {
   formatRp,
   getWitaDateString,
 } from '../utils/format';
+import { getEffectiveHpp, getProductAvailableQty } from '../utils/stock';
 import Modal from '../components/Modal';
 
-const UNITS = ['gram', 'ml', 'pcs', 'butir', 'lembar', 'kg', 'liter', 'buah', 'sachet'];
+const UNITS = ['gram', 'ml', 'pcs', 'potong', 'butir', 'lembar', 'kg', 'liter', 'buah', 'sachet'];
 const PURCHASE_UNIT_PRESETS = ['Bungkus', 'Botol', 'Dus', 'Sak', 'Bal', 'Karung', 'Krat', 'Renteng', 'Pack', 'pcs'];
 const ING_CATEGORIES = ['Makanan', 'Minuman', 'Snack', 'Kemasan / Umum'];
+const PRODUCT_CATEGORIES = ['Kue', 'Makanan', 'Minuman', 'Snack', 'Kemasan / Paket'];
 
 const MOVEMENT_BADGE = {
   IN: {
@@ -59,6 +62,9 @@ export default function MaterialsPage() {
 
   const [activeTab, setActiveTab] = useState('stock');
   const [ingredients, setIngredients] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [recipes, setRecipes] = useState([]);
+  const [bundles, setBundles] = useState([]);
   const [movements, setMovements] = useState([]);
   const [purchases, setPurchases] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -66,7 +72,13 @@ export default function MaterialsPage() {
 
   const [search, setSearch] = useState('');
   const [ingCategoryFilter, setIngCategoryFilter] = useState('Semua');
+  const [prodSearch, setProdSearch] = useState('');
+  const [prodCategoryFilter, setProdCategoryFilter] = useState('Semua');
   const [showMovementsModal, setShowMovementsModal] = useState(false);
+
+  const [adjustProdTarget, setAdjustProdTarget] = useState(null);
+  const [adjustProdQty, setAdjustProdQty] = useState('');
+  const [adjustProdNotes, setAdjustProdNotes] = useState('');
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingIng, setEditingIng] = useState(null);
@@ -108,12 +120,18 @@ export default function MaterialsPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [ingData, movData, purData] = await Promise.all([
+      const [ingData, prodData, recData, bunData, movData, purData] = await Promise.all([
         db.getIngredients(),
+        db.getProducts(),
+        db.getProductRecipes(),
+        db.getProductBundles(),
         db.getStockMovements(200),
         db.getPurchases(100),
       ]);
       setIngredients(ingData);
+      setProducts(prodData);
+      setRecipes(recData);
+      setBundles(bunData);
       setMovements(movData);
       setPurchases(purData);
     } catch (err) {
@@ -130,6 +148,10 @@ export default function MaterialsPage() {
   const ingredientsMap = useMemo(
     () => new Map(ingredients.map((i) => [i.id, i])),
     [ingredients]
+  );
+  const productsMap = useMemo(
+    () => new Map(products.map((p) => [p.id, p])),
+    [products]
   );
 
   const openCreateIng = () => {
@@ -179,7 +201,7 @@ export default function MaterialsPage() {
         purchase_unit: cleanPurchaseUnit,
         purchase_conversion: convVal,
         conversion_factor: convVal,
-        min_stock: Math.max(0, Number(ingForm.min_stock) || 0),
+        min_stock: Math.round(Math.max(0, Number(ingForm.min_stock) || 0)),
         cost_per_unit: Math.max(0, Number(ingForm.cost_per_unit) || 0),
         updated_at: new Date().toISOString(),
       };
@@ -189,7 +211,7 @@ export default function MaterialsPage() {
       } else {
         await db.createIngredient({
           ...payload,
-          current_stock: Math.max(0, Number(ingForm.current_stock) || 0),
+          current_stock: Math.round(Math.max(0, Number(ingForm.current_stock) || 0)),
         });
         showToast('Bahan baku baru ditambahkan.');
       }
@@ -334,7 +356,7 @@ export default function MaterialsPage() {
         const hasPack = Boolean(ing?.purchase_unit && convFactor > 1);
         const usePack = hasPack && it.buy_unit_mode === 'PACK';
         const factor = usePack ? convFactor : 1;
-        const convertedQty = Math.round(inputQty * factor * 10000) / 10000;
+        const convertedQty = Math.round(inputQty * factor);
         const conversionNote = usePack
           ? `${formatNumber(inputQty)} ${ing.purchase_unit} (${formatNumber(convertedQty)} ${ing.unit})`
           : '';
@@ -394,6 +416,60 @@ export default function MaterialsPage() {
     return map;
   }, [ingredients]);
 
+  const handleAdjustProductSubmit = async (e) => {
+    e.preventDefault();
+    if (!adjustProdTarget) return;
+    setSaving(true);
+    try {
+      await db.adjustProductStock({
+        product_id: adjustProdTarget.id,
+        qty: Math.round(Number(adjustProdQty) || 0),
+        notes: adjustProdNotes.trim(),
+      });
+      showToast(`Stok produk "${adjustProdTarget.name}" diperbarui.`);
+      setAdjustProdTarget(null);
+      await loadData();
+    } catch (err) {
+      showToast(err.message || 'Gagal menyimpan opname produk.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const activeProducts = useMemo(
+    () => products.filter((p) => p.is_active !== false),
+    [products]
+  );
+
+  const productCategoryOptions = useMemo(() => {
+    const set = new Set(PRODUCT_CATEGORIES);
+    for (const p of activeProducts) {
+      if (p.category && p.category !== 'Bahan Dasar') set.add(p.category);
+    }
+    return ['Semua', ...Array.from(set)];
+  }, [activeProducts]);
+
+  const filteredProducts = useMemo(() => {
+    const q = prodSearch.trim().toLowerCase();
+    return activeProducts.filter((p) => {
+      const matchCat = prodCategoryFilter === 'Semua' || p.category === prodCategoryFilter;
+      const matchQ = !q || p.name.toLowerCase().includes(q);
+      return matchCat && matchQ;
+    });
+  }, [activeProducts, prodCategoryFilter, prodSearch]);
+
+  const productAssetValue = useMemo(
+    () =>
+      filteredProducts.reduce((sum, p) => {
+        const isTracked =
+          p.track_stock !== false &&
+          (p.item_type === 'BASE' || p.production_type === 'BATCH');
+        if (!isTracked) return sum;
+        return sum + Math.round(Number(p.current_stock || 0)) * getEffectiveHpp(p);
+      }, 0),
+    [filteredProducts]
+  );
+
   const totalAssetValue = useMemo(
     () =>
       filteredIngredients.reduce(
@@ -438,11 +514,11 @@ export default function MaterialsPage() {
       </div>
 
       {/* Segmented Pill Tabs + Asset Value */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="segmented-tabs self-start">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="segmented-tabs self-start overflow-x-auto max-w-full">
           <button
             onClick={() => setActiveTab('stock')}
-            className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold transition-all duration-200 ${
+            className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold whitespace-nowrap transition-all duration-200 ${
               activeTab === 'stock' ? 'segmented-tab-active' : 'segmented-tab-idle'
             }`}
           >
@@ -450,8 +526,17 @@ export default function MaterialsPage() {
             Stok Bahan ({ingredients.length})
           </button>
           <button
+            onClick={() => setActiveTab('products')}
+            className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold whitespace-nowrap transition-all duration-200 ${
+              activeTab === 'products' ? 'segmented-tab-active' : 'segmented-tab-idle'
+            }`}
+          >
+            <Package className="w-4 h-4" strokeWidth={1.75} />
+            Stok Produk Jadi ({activeProducts.length})
+          </button>
+          <button
             onClick={() => setActiveTab('purchases')}
-            className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold transition-all duration-200 ${
+            className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold whitespace-nowrap transition-all duration-200 ${
               activeTab === 'purchases' ? 'segmented-tab-active' : 'segmented-tab-idle'
             }`}
           >
@@ -460,12 +545,14 @@ export default function MaterialsPage() {
           </button>
         </div>
 
-        <div className="boutique-card px-4 py-2.5 rounded-full text-xs sm:text-sm tabular-nums">
+        <div className="boutique-card px-4 py-2.5 rounded-full text-xs sm:text-sm tabular-nums self-start lg:self-auto">
           <span className="text-slate-500 dark:text-slate-400">
-            Nilai Aset {ingCategoryFilter === 'Semua' ? 'Gudang' : ingCategoryFilter}:{' '}
+            {activeTab === 'products'
+              ? `Nilai Aset Produk (${prodCategoryFilter}): `
+              : `Nilai Aset ${ingCategoryFilter === 'Semua' ? 'Gudang' : ingCategoryFilter}: `}
           </span>
           <strong className="text-blue-600 dark:text-sky-300">
-            {formatRp(totalAssetValue)}
+            {formatRp(activeTab === 'products' ? productAssetValue : totalAssetValue)}
           </strong>
         </div>
       </div>
@@ -626,8 +713,221 @@ export default function MaterialsPage() {
             )}
           </div>
         </>
+      ) : activeTab === 'products' ? (
+        /* TAB 2: STOK PRODUK JADI */
+        <div className="space-y-4">
+          <div className="boutique-card p-3.5 space-y-3">
+            <div className="flex gap-2.5">
+              <div className="relative flex-1">
+                <Search
+                  className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
+                  strokeWidth={1.75}
+                />
+                <input
+                  type="text"
+                  value={prodSearch}
+                  onChange={(e) => setProdSearch(e.target.value)}
+                  placeholder="Cari nama produk jadi..."
+                  className="boutique-input pl-10"
+                />
+              </div>
+              <button
+                onClick={loadData}
+                className="boutique-btn-secondary px-3.5"
+                title="Refresh"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`}
+                  strokeWidth={1.75}
+                />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {productCategoryOptions.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setProdCategoryFilter(cat)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all ${
+                    prodCategoryFilter === cat
+                      ? 'bg-blue-600 dark:bg-sky-500 text-white dark:text-slate-950 border-transparent'
+                      : 'bg-[#F8FBFF] dark:bg-[#0B1120] text-slate-600 dark:text-slate-300 border-blue-100 dark:border-[#1E3A8A]'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="boutique-card overflow-hidden">
+            {loading ? (
+              <div className="flex items-center justify-center py-16">
+                <Loader2 className="w-7 h-7 text-sky-500 animate-spin" strokeWidth={1.75} />
+              </div>
+            ) : filteredProducts.length === 0 ? (
+              <div className="text-center py-14 px-4">
+                <div className="w-16 h-16 rounded-full bg-sky-50 dark:bg-[#0B1120] text-sky-400 flex items-center justify-center mx-auto mb-3">
+                  <Package className="w-7 h-7" strokeWidth={1.75} />
+                </div>
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                  Belum Ada Produk Aktif
+                </p>
+              </div>
+            ) : (
+              <>
+                {/* Mobile Stacked Cards */}
+                <div className="md:hidden divide-y divide-blue-100/70 dark:divide-[#1E3A8A]">
+                  {filteredProducts.map((p) => {
+                    const isTracked =
+                      p.track_stock !== false &&
+                      (p.item_type === 'BASE' || p.production_type === 'BATCH');
+                    const stockInt = Math.round(Number(p.current_stock || 0));
+                    const estAvail = getProductAvailableQty(
+                      p,
+                      recipes,
+                      ingredientsMap,
+                      productsMap,
+                      bundles
+                    );
+                    const hpp = getEffectiveHpp(p);
+                    const statusBadge = !isTracked
+                      ? 'bg-sky-50 text-sky-600 border-sky-100 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800'
+                      : stockInt <= 0
+                      ? 'bg-rose-50 text-rose-600 border-rose-100 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800'
+                      : stockInt <= 5
+                      ? 'bg-amber-50 text-amber-700 border-amber-100 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
+                      : 'bg-emerald-50 text-emerald-600 border-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800';
+
+                    return (
+                      <div key={p.id} className="p-4 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="font-bold text-slate-900 dark:text-white">{p.name}</p>
+                            <p className="text-[11px] text-slate-400">
+                              {p.item_type} • {p.category || '-'}
+                            </p>
+                          </div>
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border tabular-nums ${statusBadge}`}>
+                            {!isTracked
+                              ? `Sesuai Bahan (Est. ${formatNumber(estAvail)} ${p.unit})`
+                              : `${formatNumber(stockInt)} ${p.unit}`}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-xs tabular-nums">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            HPP: <strong className="text-slate-700 dark:text-slate-200">{formatRp(hpp, true)}</strong> • Jual:{' '}
+                            <strong className="text-blue-600 dark:text-sky-300">{formatRp(p.selling_price)}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdjustProdTarget(p);
+                              setAdjustProdQty(String(stockInt));
+                              setAdjustProdNotes('');
+                            }}
+                            className="px-3 py-1 rounded-full bg-blue-50 dark:bg-[#0B1120] text-blue-600 dark:text-sky-300 border border-blue-100 dark:border-[#1E3A8A] text-[11px] font-semibold"
+                          >
+                            Opname
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-sm text-left">
+                    <thead className="bg-[#F8FBFF] dark:bg-[#0B1120]/60 border-b border-blue-100 dark:border-[#1E3A8A] text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      <tr>
+                        <th className="py-3.5 px-5">Nama Produk</th>
+                        <th className="py-3.5 px-4">Kategori</th>
+                        <th className="py-3.5 px-4 text-right">Stok Terkini</th>
+                        <th className="py-3.5 px-4 text-right">HPP / Modal</th>
+                        <th className="py-3.5 px-4 text-right">Harga Jual</th>
+                        <th className="py-3.5 px-5 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-700/70 tabular-nums">
+                      {filteredProducts.map((p) => {
+                        const isTracked =
+                          p.track_stock !== false &&
+                          (p.item_type === 'BASE' || p.production_type === 'BATCH');
+                        const stockInt = Math.round(Number(p.current_stock || 0));
+                        const estAvail = getProductAvailableQty(
+                          p,
+                          recipes,
+                          ingredientsMap,
+                          productsMap,
+                          bundles
+                        );
+                        const hpp = getEffectiveHpp(p);
+                        const statusBadge = !isTracked
+                          ? 'bg-sky-50 text-sky-600 border-sky-100 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800'
+                          : stockInt <= 0
+                          ? 'bg-rose-50 text-rose-600 border-rose-100 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800'
+                          : stockInt <= 5
+                          ? 'bg-amber-50 text-amber-700 border-amber-100 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
+                          : 'bg-emerald-50 text-emerald-600 border-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800';
+
+                        return (
+                          <tr
+                            key={p.id}
+                            className="hover:bg-[#F8FBFF] dark:hover:bg-[#0B1120]/40 transition-colors"
+                          >
+                            <td className="py-3.5 px-5">
+                              <p className="font-bold text-slate-900 dark:text-white">{p.name}</p>
+                              <span className="text-[11px] font-semibold text-slate-400">
+                                {p.item_type} ({p.production_type})
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 dark:bg-[#0B1120] text-blue-600 dark:text-sky-300 border border-blue-100 dark:border-[#1E3A8A]">
+                                {p.category || '-'}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <span
+                                className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border ${statusBadge}`}
+                              >
+                                {!isTracked
+                                  ? `Sesuai Bahan / Paket (Est. ${formatNumber(estAvail)} ${p.unit})`
+                                  : `${formatNumber(stockInt)} ${p.unit}`}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-semibold text-slate-600 dark:text-slate-300">
+                              {formatRp(hpp, true)}
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-extrabold text-blue-600 dark:text-sky-300">
+                              {formatRp(p.selling_price)}
+                            </td>
+                            <td className="py-3.5 px-5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAdjustProdTarget(p);
+                                  setAdjustProdQty(String(stockInt));
+                                  setAdjustProdNotes('');
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 text-sky-600 dark:text-sky-300 border border-sky-100 dark:border-sky-800 text-xs font-semibold"
+                              >
+                                <SlidersHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                Opname
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       ) : (
-        /* TAB 2: PEMBELIAN BAHAN */
+        /* TAB 3: PEMBELIAN BAHAN */
         <div className="boutique-card overflow-hidden">
           {loading ? (
             <div className="flex items-center justify-center py-16">
@@ -1146,7 +1446,7 @@ export default function MaterialsPage() {
                 const usePack = hasPack && row.buy_unit_mode === 'PACK';
                 const factor = usePack ? convFactor : 1;
                 const inputQty = Number(row.qty) || 0;
-                const convertedQty = inputQty * factor;
+                const convertedQty = Math.round(inputQty * factor);
                 const costNum = Number(row.total_cost) || 0;
                 const oldStock = Number(ing?.current_stock) || 0;
                 const oldCost = Number(ing?.cost_per_unit) || 0;
@@ -1430,7 +1730,7 @@ export default function MaterialsPage() {
                       {formatDateTimeWita(m.created_at)}
                     </td>
                     <td className="py-2.5 px-3 font-bold">
-                      {m.ingredients?.name || '-'}
+                      {m.ingredients?.name || m.products?.name || '-'}
                     </td>
                     <td className="py-2.5 px-3">
                       <span
@@ -1447,7 +1747,7 @@ export default function MaterialsPage() {
                           ? '+'
                           : ''
                         : '-'}
-                      {formatNumber(m.qty)} {m.ingredients?.unit || ''}
+                      {formatNumber(m.qty)} {m.ingredients?.unit || m.products?.unit || ''}
                     </td>
                     <td className="py-2.5 px-3 text-slate-500 dark:text-slate-400">
                       {m.notes || '-'}
@@ -1458,6 +1758,57 @@ export default function MaterialsPage() {
             </tbody>
           </table>
         </div>
+      </Modal>
+
+      {/* Modal Opname Stok Produk Jadi */}
+      <Modal
+        isOpen={Boolean(adjustProdTarget)}
+        onClose={() => setAdjustProdTarget(null)}
+        title={`Opname Stok Produk: ${adjustProdTarget?.name || ''}`}
+        subtitle={`Stok saat ini: ${formatNumber(adjustProdTarget?.current_stock)} ${
+          adjustProdTarget?.unit || ''
+        }`}
+      >
+        <form onSubmit={handleAdjustProductSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+              Stok Fisik Aktual ({adjustProdTarget?.unit || 'pcs'})
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              required
+              value={adjustProdQty}
+              onChange={(e) => setAdjustProdQty(e.target.value)}
+              className="boutique-input text-base font-bold tabular-nums"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+              Catatan Opname (Opsional)
+            </label>
+            <input
+              type="text"
+              value={adjustProdNotes}
+              onChange={(e) => setAdjustProdNotes(e.target.value)}
+              placeholder="Misal: Hitung ulang etalase sore"
+              className="boutique-input"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setAdjustProdTarget(null)}
+              className="boutique-btn-secondary rounded-full"
+            >
+              Batal
+            </button>
+            <button type="submit" disabled={saving} className="boutique-btn-primary rounded-full">
+              {saving ? 'Menyimpan...' : 'Simpan Opname'}
+            </button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

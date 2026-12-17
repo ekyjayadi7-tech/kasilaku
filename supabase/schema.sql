@@ -52,7 +52,8 @@ ALTER TABLE public.ingredients ADD COLUMN IF NOT EXISTS conversion_factor numeri
 -- 1.3 Stock Movements
 CREATE TABLE IF NOT EXISTS public.stock_movements (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  ingredient_id uuid NOT NULL REFERENCES public.ingredients(id) ON DELETE CASCADE,
+  ingredient_id uuid REFERENCES public.ingredients(id) ON DELETE CASCADE,
+  product_id uuid REFERENCES public.products(id) ON DELETE CASCADE,
   type text NOT NULL CHECK (type IN ('IN', 'OUT_PRODUCTION', 'OUT_SALES', 'ADJUSTMENT', 'WASTE')),
   qty numeric(14, 4) NOT NULL,
   unit_cost numeric(14, 4) NOT NULL DEFAULT 0,
@@ -60,6 +61,9 @@ CREATE TABLE IF NOT EXISTS public.stock_movements (
   created_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.stock_movements ALTER COLUMN ingredient_id DROP NOT NULL;
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS product_id uuid REFERENCES public.products(id) ON DELETE CASCADE;
 
 -- 1.4 Purchases & Purchase Items
 CREATE TABLE IF NOT EXISTS public.purchases (
@@ -484,7 +488,7 @@ BEGIN
   FOR v_item IN SELECT value FROM jsonb_array_elements(p_items) AS t(value) ORDER BY (value->>'ingredient_id')
   LOOP
     v_ing_id := (v_item->>'ingredient_id')::uuid;
-    v_qty := COALESCE((v_item->>'qty')::numeric, 0);
+    v_qty := ROUND(COALESCE((v_item->>'qty')::numeric, 0), 0);
     v_total_cost := COALESCE((v_item->>'total_cost')::numeric, 0);
     v_conversion_note := COALESCE(trim(v_item->>'conversion_note'), '');
     IF v_qty <= 0 THEN RAISE EXCEPTION 'Jumlah beli harus lebih dari 0.'; END IF;
@@ -493,7 +497,7 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'Bahan baku tidak ditemukan.'; END IF;
 
     v_unit_cost := ROUND(v_total_cost / v_qty, 4);
-    v_new_stock := v_ing.current_stock + v_qty;
+    v_new_stock := ROUND(v_ing.current_stock + v_qty, 0);
     IF v_ing.current_stock > 0 THEN
       v_new_cost := ROUND(((v_ing.current_stock * v_ing.cost_per_unit) + v_total_cost) / v_new_stock, 4);
     ELSE
@@ -554,13 +558,13 @@ BEGIN
 
   IF p_type = 'WASTE' THEN
     IF p_qty IS NULL OR p_qty <= 0 THEN RAISE EXCEPTION 'Jumlah waste harus > 0.'; END IF;
-    IF v_ing.current_stock < p_qty THEN RAISE EXCEPTION 'Stok "%" tidak mencukupi.', v_ing.name; END IF;
-    v_new_stock := v_ing.current_stock - p_qty;
-    v_movement_qty := p_qty;
+    IF v_ing.current_stock < ROUND(p_qty, 0) THEN RAISE EXCEPTION 'Stok "%" tidak mencukupi.', v_ing.name; END IF;
+    v_new_stock := ROUND(v_ing.current_stock - ROUND(p_qty, 0), 0);
+    v_movement_qty := ROUND(p_qty, 0);
   ELSE
     IF p_qty IS NULL OR p_qty < 0 THEN RAISE EXCEPTION 'Stok fisik tidak boleh negatif.'; END IF;
-    v_new_stock := p_qty;
-    v_movement_qty := p_qty - v_ing.current_stock;
+    v_new_stock := ROUND(p_qty, 0);
+    v_movement_qty := ROUND(v_new_stock - v_ing.current_stock, 0);
   END IF;
 
   UPDATE public.ingredients SET current_stock = v_new_stock, updated_at = now() WHERE id = p_ingredient_id;
@@ -568,6 +572,46 @@ BEGIN
   VALUES (p_ingredient_id, p_type, v_movement_qty, v_ing.cost_per_unit, COALESCE(NULLIF(trim(p_notes), ''), 'Penyesuaian stok'), v_user_id);
 
   RETURN jsonb_build_object('ingredient_id', p_ingredient_id, 'new_stock', v_new_stock);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.adjust_product_stock(
+  p_product_id uuid,
+  p_qty numeric,
+  p_notes text DEFAULT ''
+)
+RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $$
+DECLARE
+  v_user_id uuid := auth.uid();
+  v_prod public.products%ROWTYPE;
+  v_new_stock numeric(14, 4);
+  v_movement_qty numeric(14, 4);
+  v_hpp numeric(14, 4);
+BEGIN
+  IF v_user_id IS NULL OR NOT public.is_admin() THEN RAISE EXCEPTION 'Akses ditolak.'; END IF;
+  IF p_qty IS NULL OR p_qty < 0 THEN RAISE EXCEPTION 'Stok fisik tidak boleh negatif.'; END IF;
+
+  SELECT * INTO v_prod FROM public.products WHERE id = p_product_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Produk tidak ditemukan.'; END IF;
+
+  v_new_stock := ROUND(p_qty, 0);
+  v_movement_qty := ROUND(v_new_stock - v_prod.current_stock, 0);
+  v_hpp := COALESCE(NULLIF(v_prod.actual_hpp, 0), v_prod.estimated_hpp, 0);
+
+  UPDATE public.products SET current_stock = v_new_stock, updated_at = now() WHERE id = p_product_id;
+  INSERT INTO public.stock_movements (product_id, type, qty, unit_cost, notes, created_by)
+  VALUES (
+    p_product_id,
+    'ADJUSTMENT',
+    v_movement_qty,
+    v_hpp,
+    COALESCE(NULLIF(trim(p_notes), ''), 'Opname stok produk: ' || v_prod.name),
+    v_user_id
+  );
+
+  RETURN jsonb_build_object('product_id', p_product_id, 'new_stock', v_new_stock);
 END;
 $$;
 
@@ -619,14 +663,14 @@ BEGIN
     WHERE pr.product_id = p_product_id
   LOOP
     v_recipe_count := v_recipe_count + 1;
-    v_needed := ROUND(v_rec.qty_required * v_multiplier, 4);
+    v_needed := ROUND(v_rec.qty_required * v_multiplier, 0);
 
     IF v_rec.ingredient_id IS NOT NULL THEN
       IF v_rec.ing_stock < v_needed THEN
         RAISE EXCEPTION 'Stok bahan "%" tidak mencukupi (tersedia: % %, butuh: % %).',
           v_rec.ing_name, v_rec.ing_stock, v_rec.ing_unit, v_needed, v_rec.ing_unit;
       END IF;
-      UPDATE public.ingredients SET current_stock = current_stock - v_needed, updated_at = now() WHERE id = v_rec.ingredient_id;
+      UPDATE public.ingredients SET current_stock = ROUND(GREATEST(0, current_stock - v_needed), 0), updated_at = now() WHERE id = v_rec.ingredient_id;
       INSERT INTO public.stock_movements (ingredient_id, type, qty, unit_cost, notes, created_by)
       VALUES (v_rec.ingredient_id, 'OUT_PRODUCTION', v_needed, v_rec.ing_cost, 'Produksi ' || p_batch_qty || ' ' || v_product.unit || ' ' || v_product.name, v_user_id);
       v_total_cost := v_total_cost + ROUND(v_needed * v_rec.ing_cost, 2);
@@ -635,7 +679,7 @@ BEGIN
         RAISE EXCEPTION 'Stok adonan "%" tidak mencukupi (tersedia: % %, butuh: % %).',
           v_rec.sub_name, v_rec.sub_stock, v_rec.sub_unit, v_needed, v_rec.sub_unit;
       END IF;
-      UPDATE public.products SET current_stock = current_stock - v_needed, updated_at = now() WHERE id = v_rec.sub_product_id;
+      UPDATE public.products SET current_stock = ROUND(GREATEST(0, current_stock - v_needed), 0), updated_at = now() WHERE id = v_rec.sub_product_id;
       v_sub_hpp := COALESCE(NULLIF(v_rec.sub_actual, 0), v_rec.sub_est, 0);
       v_total_cost := v_total_cost + ROUND(v_needed * v_sub_hpp, 2);
     END IF;
@@ -654,7 +698,7 @@ BEGIN
   END IF;
 
   UPDATE public.products
-  SET current_stock = current_stock + p_batch_qty, actual_hpp = v_new_actual_hpp, updated_at = now()
+  SET current_stock = ROUND(current_stock + p_batch_qty, 0), actual_hpp = v_new_actual_hpp, updated_at = now()
   WHERE id = p_product_id;
 
   INSERT INTO public.productions (
